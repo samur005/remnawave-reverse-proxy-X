@@ -10,7 +10,8 @@
 
 RWX_MANAGED_PROTOS="vless trojan shadowsocks hysteria"
 RWX_QWDTT_PORT=56000
-RWX_RESERVED_PORTS="22 80 443 56000 56001 56003"
+# 51820 is the default AmneziaWG (AWG) server port (UDP).
+RWX_RESERVED_PORTS="22 80 443 56000 56001 56003 51820"
 
 rwx_msg() {
     local key="$1"
