@@ -1,6 +1,6 @@
 # Установка Remnawave X
 
-Практическая инструкция к установщику [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) (ветка `main`, версия скрипта `3.8.4-x.5`). Это форк установщика eGames: он умеет поставить как официальный Remnawave, так и редакцию **Remnawave X** с qWDTT.
+Практическая инструкция к установщику [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) (ветка `main`, версия скрипта `3.8.4-x.6`). Это форк установщика eGames: он умеет поставить как официальный Remnawave, так и редакцию **Remnawave X** с qWDTT.
 
 English version: [install.en.md](./install.en.md).
 
@@ -60,7 +60,7 @@ bash <(curl -Ls https://cdn.jsdelivr.net/gh/samur005/remnawave-reverse-proxy-X@m
 
 Страница подписок в редакции Official — `remnawave/subscription-page:latest`. В редакции Remnawave X — `ghcr.io/samur005/subscription-page-x:latest` (форк с названием Remnawave X). В форке на странице есть карточка **AntiBS2client** со ссылкой на [релизы](https://github.com/samur005/AntiBS2client-releases/releases/latest) и иконкой из исходников приложения. Caddy (как и Nginx) передаёт на страницу заголовки `X-Forwarded-Proto` и `X-Forwarded-For`: без них корень официальной страницы подписки отвечает 502, хотя путь `https://<подписка>/<shortUuid>` может открываться.
 
-Выбор запоминается в `/usr/local/remnawave_reverse/edition` (`official` или `custom`). Позже его можно сменить в меню управления панелью: пункт «Переключить Official / Remnawave X». Обычный `docker compose pull` после этого не подменит панель и ноду «чужими» образами: установщик переписывает строки `image:` под сохранённую редакцию. Тег `:3` у `backend-x` следует за линейкой Remnawave X (в том числе сборки вроде `3.4.11-x.10`).
+Выбор запоминается в `/usr/local/remnawave_reverse/edition` (`official` или `custom`). Позже его можно сменить в меню управления панелью: пункт «Переключить Official / Remnawave X». Обычный `docker compose pull` после этого не подменит панель и ноду «чужими» образами: установщик переписывает строки `image:` под сохранённую редакцию. Тег `:3` у `backend-x` следует за линейкой Remnawave X (в том числе сборки вроде `3.4.11-x.11`).
 
 Для работы qWDTT и AmneziaWG нужна именно редакция Remnawave X (вариант 2).
 
@@ -143,7 +143,7 @@ AmneziaWG — второй сайдкар Remnawave X рядом с qWDTT (ну�
 ## Обновление и образы
 
 - Обновление установщика и стека — через меню `rr` (управление панелью / обновление). Для редакции Remnawave X подтягиваются `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` и `ghcr.io/samur005/subscription-page-x`. Официальная редакция по-прежнему ставит `remnawave/backend`, `remnawave/node` и `remnawave/subscription-page`.
-- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Теги `:3` и `:latest` движутся вместе с линейкой, можно закрепить конкретный, например `3.4.11-x.10`.
+- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Теги `:3` и `:latest` движутся вместе с линейкой, можно закрепить конкретный, например `3.4.11-x.11`.
 - Фронт панели вшит в образ `backend-x` из релизов [samur005/frontend-X](https://github.com/samur005/frontend-X/releases) (zip `remnawave-frontend.zip`).
 - Образ ноды: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), обычно тег `:latest`.
 - Перед обновлением установщик сохраняет копию compose и `.env` в `/opt/remnawave/backup/update-<дата>/` и умеет откатиться, если подъём не удался.
