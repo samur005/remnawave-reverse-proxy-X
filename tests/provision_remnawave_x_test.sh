@@ -105,4 +105,124 @@ out="$(manage_remnawave_x_turnkey)"
 echo "$out" | grep -q "skipped (Official edition or no node)" || fail "official edition should show RWX_PROVISION_SKIP, got: $out"
 pass "menu turnkey skips Official edition"
 
+# --- RU whitelist DIRECT routing + routing backup / rollback ----------------
+# Fake panel: one profile kept in a file, PATCH rewrites it. No network.
+fake=$(mktemp -d)
+RWX_ROUTING_BACKUP_DIR="$fake/backup/routing"
+PROFILE_UUID="11111111-2222-3333-4444-555555555555"
+cat > "$fake/config.json" <<'EOF'
+{"log":{"loglevel":"warning"},
+ "inbounds":[{"tag":"VLESS_RU","port":443,"protocol":"vless"},{"tag":"BRIDGE_IN","port":12081,"protocol":"vless"}],
+ "outbounds":[{"tag":"DIRECT","protocol":"freedom"},{"tag":"BLOCK","protocol":"blackhole"},{"tag":"TUN_OUTBOUND_TO_DE","protocol":"vless"}],
+ "routing":{"domainStrategy":"IPIfNonMatch","rules":[
+   {"ip":["geoip:private"],"outboundTag":"BLOCK"},
+   {"domain":["geosite:private"],"outboundTag":"BLOCK"},
+   {"protocol":["bittorrent"],"outboundTag":"BLOCK"},
+   {"vlessRoute":"3","outboundTag":"TUN_OUTBOUND_TO_DE"},
+   {"domain":["geosite:google"],"outboundTag":"TUN_OUTBOUND_TO_DE"}
+ ]}}
+EOF
+: > "$fake/patches"
+make_api_request() {
+    local method="$1" url="$2" body="${4:-}" path
+    path="/${url#http://*/}"
+    case "$method $path" in
+        "GET /api/config-profiles")
+            jq -c --arg u "$PROFILE_UUID" '{response:{configProfiles:[{uuid:$u, name:"Russia", config:.}]}}' "$fake/config.json"
+            ;;
+        "GET /api/config-profiles/"*)
+            jq -c --arg u "$PROFILE_UUID" '{response:{uuid:$u, name:"Russia", config:.}}' "$fake/config.json"
+            ;;
+        "PATCH /api/config-profiles")
+            echo "$body" | jq -e --arg u "$PROFILE_UUID" '.uuid==$u' >/dev/null || { echo '{}'; return 0; }
+            echo "$body" | jq -c '.config' > "$fake/config.json"
+            echo "$body" | jq -c '{response:{uuid, config}}'
+            echo "PATCH" >> "$fake/patches"
+            ;;
+        *) echo '{}' ;;
+    esac
+}
+RWX_API_HOST="127.0.0.1:3000"
+RWX_API_TOKEN="test"
+orig_config=$(jq -c . "$fake/config.json")
+wl_count() { jq '[.routing.rules[] | select(.outboundTag=="DIRECT" and ((.domain // []) | index("geosite:category-gov-ru")))] | length' "$fake/config.json"; }
+
+out="$(rwx_apply_ru_whitelist "$PROFILE_UUID")" || fail "apply whitelist failed: $out"
+[ "$(wl_count)" = "1" ] || fail "expected one whitelist rule after apply"
+idx=$(jq '[.routing.rules | to_entries[] | select(.value.outboundTag=="DIRECT") | .key] | first' "$fake/config.json")
+[ "$idx" = "3" ] || fail "whitelist rule must follow the three BLOCK rules (index 3), got $idx"
+jq -e '.routing.rules[4].vlessRoute=="3"' "$fake/config.json" >/dev/null || fail "vlessRoute rule must come right after the whitelist rule"
+jq -e '.routing.rules[3] | (.domain|index("geosite:rutube")) and (.domain|index("domain:rustore.ru")) and (.domain|length)==29 and (keys==["domain","outboundTag"])' "$fake/config.json" >/dev/null \
+    || fail "whitelist rule must hold all 29 entries and only standard Xray keys"
+pass "whitelist goes after BLOCK and before vlessRoute"
+
+jq -e --argjson o "$orig_config" '.inbounds==$o.inbounds and .outbounds==$o.outbounds and .log==$o.log and .routing.domainStrategy==$o.routing.domainStrategy
+    and (.routing.rules | map(select(.outboundTag!="DIRECT"))) == $o.routing.rules' "$fake/config.json" >/dev/null \
+    || fail "apply must preserve inbounds, outbounds and other rules"
+pass "inbounds, outbounds and other rules preserved"
+
+nb=$(ls -1 "$RWX_ROUTING_BACKUP_DIR"/*.json | wc -l)
+[ "$nb" = "1" ] || fail "expected one backup after apply, got $nb"
+b1=$(ls -1 "$RWX_ROUTING_BACKUP_DIR"/*.json)
+jq -e --argjson o "$orig_config" --arg u "$PROFILE_UUID" '.uuid==$u and .name=="Russia" and (.timestamp|length)>0 and .routing==$o.routing' "$b1" >/dev/null \
+    || fail "backup must hold uuid, name, timestamp and the previous routing"
+pass "backup saved before the change"
+
+after_apply=$(jq -c . "$fake/config.json")
+out="$(rwx_apply_ru_whitelist "$PROFILE_UUID")" || fail "second apply failed: $out"
+[ "$(wl_count)" = "1" ] || fail "second apply duplicated the whitelist rule"
+[ "$(jq -c . "$fake/config.json")" = "$after_apply" ] || fail "second apply changed the config"
+[ "$(ls -1 "$RWX_ROUTING_BACKUP_DIR"/*.json | wc -l)" = "1" ] || fail "no-op apply must not write a backup"
+pass "apply is idempotent"
+
+# A stale whitelist rule (older list) is updated in place.
+jq -c '.routing.rules[3].domain = ["geosite:category-gov-ru","domain:old.ru"]' "$fake/config.json" > "$fake/t" && mv "$fake/t" "$fake/config.json"
+out="$(rwx_apply_ru_whitelist "$PROFILE_UUID")" || fail "update apply failed: $out"
+[ "$(jq -c . "$fake/config.json")" = "$after_apply" ] || fail "stale whitelist rule must be updated in place"
+pass "stale whitelist rule updated in place"
+
+# A profile without DIRECT gets a freedom DIRECT outbound.
+cfg_nodirect=$(echo "$orig_config" | jq -c '.outbounds |= map(select(.tag!="DIRECT")) | del(.routing)')
+got=$(rwx_routing_apply_whitelist "$cfg_nodirect")
+echo "$got" | jq -e '(.outbounds | map(select(.tag=="DIRECT" and .protocol=="freedom")) | length)==1 and (.routing.rules|length)==1' >/dev/null \
+    || fail "missing DIRECT outbound must be added"
+pass "DIRECT outbound added when missing"
+
+# Remove only the whitelist rule.
+out="$(rwx_remove_ru_whitelist "$PROFILE_UUID")" || fail "remove failed: $out"
+[ "$(wl_count)" = "0" ] || fail "remove left the whitelist rule"
+[ "$(jq -c . "$fake/config.json")" = "$orig_config" ] || fail "remove must leave the original config"
+pass "whitelist rule removed cleanly"
+
+# Rollback: restore the very first backup (before any whitelist).
+rwx_apply_ru_whitelist "$PROFILE_UUID" >/dev/null || fail "re-apply failed"
+jq -c '.inbounds += [{"tag":"NEW_IN","port":8443,"protocol":"trojan"}]' "$fake/config.json" > "$fake/t" && mv "$fake/t" "$fake/config.json"
+list=$(rwx_routing_backups_list)
+first_line=$(sed -n 1p <<<"$list")
+last_line=$(sed -n '$p' <<<"$list")
+[ "$(echo "$last_line" | cut -f1)" = "$b1" ] || fail "backups must be listed newest first"
+echo "$first_line" | cut -f3 | grep -qx "Russia" || fail "backup list must show the profile name"
+before=$(ls -1 "$RWX_ROUTING_BACKUP_DIR"/*.json | wc -l)
+out="$(rwx_routing_rollback "$b1")" || fail "rollback failed: $out"
+jq -e --argjson o "$orig_config" '.routing==$o.routing' "$fake/config.json" >/dev/null || fail "rollback must restore the exact routing"
+jq -e '.inbounds | any(.tag=="NEW_IN")' "$fake/config.json" >/dev/null || fail "rollback must keep current inbounds"
+[ "$(ls -1 "$RWX_ROUTING_BACKUP_DIR"/*.json | wc -l)" = "$((before + 1))" ] || fail "rollback must save a pre-rollback snapshot"
+newest=$(rwx_routing_backups_list)
+newest=$(sed -n 1p <<<"$newest")
+echo "$newest" | cut -f4 | grep -qx "pre-rollback" || fail "newest backup must be the pre-rollback snapshot"
+jq -e '.routing.rules | any(.outboundTag=="DIRECT")' "$(echo "$newest" | cut -f1)" >/dev/null || fail "pre-rollback snapshot must hold the routing being replaced"
+pass "rollback restores exact routing and snapshots the current one"
+
+# Turnkey step defaults to No and never touches the profile.
+patches_before=$(wc -l < "$fake/patches")
+RWX_RU_WHITELIST=no rwx_offer_ru_whitelist >/dev/null || fail "offer must not fail"
+reading() { printf -v "$2" '%s' ""; }
+rwx_offer_ru_whitelist >/dev/null || fail "offer must not fail"
+[ "$(wc -l < "$fake/patches")" = "$patches_before" ] || fail "turnkey whitelist step must default to No"
+RWX_RU_WHITELIST=yes rwx_offer_ru_whitelist >/dev/null || fail "offer yes must not fail"
+[ "$(wl_count)" = "1" ] || fail "RWX_RU_WHITELIST=yes must apply to the single profile"
+unset -f reading
+pass "turnkey whitelist step is opt-in"
+rm -rf "$fake"
+
 echo "All provision helper tests passed."

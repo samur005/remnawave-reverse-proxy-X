@@ -59,7 +59,7 @@ On the first install (if no edition is saved yet) the script asks which images t
 
 The Official edition uses `remnawave/subscription-page:latest`. Remnawave X uses `ghcr.io/samur005/subscription-page-x:latest` (the fork branded Remnawave X). That page includes an **AntiBS2client** card with a download link to [the GitHub releases](https://github.com/samur005/AntiBS2client-releases/releases/latest) and the app icon from the program sources. Caddy (and Nginx) forward `X-Forwarded-Proto` and `X-Forwarded-For` to the subscription page: without those headers the official page root returns 502, even if `https://<sub>/<shortUuid>` still opens.
 
-The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition. The `:3` tag on `backend-x` tracks the Remnawave X line (including builds such as `3.4.11-x.6`).
+The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition. The `:3` tag on `backend-x` tracks the Remnawave X line (including builds such as `3.4.11-x.10`).
 
 qWDTT requires the Remnawave X edition (option 2).
 
@@ -105,6 +105,15 @@ If a Remnawave X panel is already installed, you can run the same turnkey setup 
 
 VK hashes are created in the panel, in the qWDTT settings. The installer does not generate hashes and does not insert or ask for session cookies (`remixsid`) during install. `autoVkHash` is only enabled as a panel option.
 
+## RU whitelist DIRECT routing and routing rollback
+
+For a profile on a node **inside Russia** (an entry node that sends everything else into bridges) the installer can add one routing rule: Russian services from a whitelist go straight out through `DIRECT`. The list holds `geosite` categories (`category-gov-ru`, `category-bank-ru`, `sber`, `tbank-ru`, `yandex`, `vk`, `mailru-group`, `ozon`, `wildberries`, `avito`, `category-retail-ru`, `mts-ru`, `t2-ru`, `rutube`) plus domains such as `gosuslugi.ru`, `nalog.ru`, `megafon.ru`, `beeline.ru`, `rzd.ru`. Edit it in `src/modules/provision_remnawave_x.sh` (arrays `RWX_RU_WHITELIST_GEOSITE` and `RWX_RU_WHITELIST_DOMAINS`). Foreign nodes do not need the rule.
+
+- Turnkey setup asks “Add RU whitelist DIRECT routing?”. The default is **No** (Enter). With several profiles you pick one. Unattended: `RWX_RU_WHITELIST=yes` or `RWX_RU_WHITELIST=no`.
+- Panel management menu: “Apply RU whitelist DIRECT routing to a profile” and “Rollback routing from backup”.
+- The rule goes after the `geoip:private` / `geosite:private` / `bittorrent` BLOCK rules and before bridge (`vlessRoute`) and other rules. Re-running updates it in place, no duplicates. A missing `DIRECT` outbound is added as `{"tag":"DIRECT","protocol":"freedom"}`. Inbounds, outbounds and other rules are left alone. The rule uses only standard Xray fields (`domain`, `outboundTag`).
+- Before every routing change the profile's previous `routing` is saved to `/opt/remnawave/backup/routing/` (profile uuid and name, time, reason). Rollback lists backups newest first, restores only `routing` (current inbounds/outbounds stay) and first saves a “pre-rollback” snapshot, so a rollback can be undone too. The same menu can remove just the whitelist rule.
+
 ## qWDTT later (if you need to add something)
 
 qWDTT is a sidecar on the node, not an Xray inbound. It does not replace existing Reality hosts.
@@ -116,7 +125,7 @@ qWDTT is a sidecar on the node, not an Xray inbound. It does not replace existin
 ## Updates and images
 
 - Update the installer and the stack from the `rr` menu (panel management / update). For the Remnawave X edition this pulls `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` and `ghcr.io/samur005/subscription-page-x`. The Official edition still uses `remnawave/backend`, `remnawave/node` and `remnawave/subscription-page`.
-- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Tags `:3` and `:latest` move with the line; you can pin a specific one such as `3.4.11-x.6`.
+- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Tags `:3` and `:latest` move with the line; you can pin a specific one such as `3.4.11-x.10`.
 - The panel frontend is baked into `backend-x` from [samur005/frontend-X](https://github.com/samur005/frontend-X/releases) releases (`remnawave-frontend.zip`).
 - Node image: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), usually the `:latest` tag.
 - Before an update the installer copies compose and `.env` to `/opt/remnawave/backup/update-<timestamp>/` and can roll back if the stack fails to come up.

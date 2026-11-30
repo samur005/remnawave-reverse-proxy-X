@@ -30,6 +30,22 @@ rwx_msg() {
             RWX_HOSTS_OK) fmt="Subscription hosts are in place for this node" ;;
             RWX_QWDTT_OK) fmt="qWDTT sidecar is assigned to this node; autoVkHash is enabled in the panel" ;;
             RWX_UFW_INBOUNDS_OK) fmt="Managed inbound ports opened in ufw: %s" ;;
+            RWX_WL_TURNKEY_ASK) fmt="Add RU whitelist DIRECT routing (gov, banks, marketplaces go direct)? Only for a node inside Russia" ;;
+            RWX_WL_HINT) fmt="RU whitelist DIRECT routing is for a profile on a node inside Russia; foreign nodes do not need it" ;;
+            RWX_WL_PICK_PROFILE) fmt="Select a config profile:" ;;
+            RWX_WL_APPLIED) fmt="RU whitelist DIRECT rule is in place in profile %s" ;;
+            RWX_WL_REMOVED) fmt="RU whitelist DIRECT rule removed from profile %s" ;;
+            RWX_WL_UNCHANGED) fmt="Routing of profile %s is already up to date, nothing changed" ;;
+            RWX_WL_NOT_FOUND) fmt="Profile %s has no RU whitelist DIRECT rule" ;;
+            RWX_WL_REMOVE_MENU) fmt="Remove only the RU whitelist rule from a profile" ;;
+            RWX_ROUTING_BACKUP_SAVED) fmt="Routing backup saved: %s" ;;
+            RWX_ROLLBACK_TITLE) fmt="Routing rollback" ;;
+            RWX_ROLLBACK_FROM_BACKUP) fmt="Restore routing from a backup" ;;
+            RWX_ROLLBACK_NONE) fmt="No routing backups in %s" ;;
+            RWX_ROLLBACK_CONFIRM) fmt="Restore routing of profile %s from %s? Inbounds and outbounds stay as they are" ;;
+            RWX_ROLLBACK_OK) fmt="Routing of profile %s restored from %s" ;;
+            MANAGE_PANEL_NODE_PROMPT) fmt="Select action (0-%s):" ;;
+            EXIT) fmt="Exit" ;;
             *) fmt="$key" ;;
         esac
     fi
@@ -331,6 +347,8 @@ provision_remnawave_x_turnkey() {
         return 1
     fi
     step_ok "$(rwx_msg RWX_PROVISION_OK)" 2>/dev/null || echo -e "${COLOR_GREEN}$(rwx_msg RWX_PROVISION_OK)${COLOR_RESET}"
+    # Optional, default No: RU whitelist DIRECT routing on a picked profile.
+    rwx_offer_ru_whitelist || true
     return 0
 }
 
@@ -751,4 +769,403 @@ manage_remnawave_x_turnkey() {
     fi
     public_host="$(rwx_local_public_host || true)"
     provision_remnawave_x_turnkey "$domain_url" "$token" "$public_host" || true
+}
+
+# --- RU whitelist DIRECT routing + routing backups / rollback -----------------
+#
+# One routing rule sends Russian "white list" services (state services,
+# banks, marketplaces, carriers, ...) straight out through DIRECT. It is
+# meant for a profile on a node INSIDE Russia (a RU entry node that sends
+# everything else into bridges); a foreign node does not need it.
+#
+# The rule carries only standard Xray fields (domain + outboundTag), no
+# marker key: it is recognised structurally — a DIRECT rule whose domain
+# list contains one of the anchor entries below. Edit the two lists here.
+RWX_RU_WHITELIST_GEOSITE=(
+    "geosite:category-gov-ru"
+    "geosite:category-bank-ru"
+    "geosite:sber"
+    "geosite:tbank-ru"
+    "geosite:yandex"
+    "geosite:vk"
+    "geosite:mailru-group"
+    "geosite:ozon"
+    "geosite:wildberries"
+    "geosite:avito"
+    "geosite:category-retail-ru"
+    "geosite:mts-ru"
+    "geosite:t2-ru"
+    "geosite:rutube"
+)
+RWX_RU_WHITELIST_DOMAINS=(
+    "domain:gosuslugi.ru"
+    "domain:nalog.ru"
+    "domain:megafon.ru"
+    "domain:beeline.ru"
+    "domain:rzd.ru"
+    "domain:aeroflot.ru"
+    "domain:rambler.ru"
+    "domain:hh.ru"
+    "domain:pochta.ru"
+    "domain:rt.ru"
+    "domain:gismeteo.ru"
+    "domain:ivi.ru"
+    "domain:kaspersky.ru"
+    "domain:tutu.ru"
+    "domain:rustore.ru"
+)
+# Any of these inside a DIRECT rule's domain list marks the rule as ours.
+RWX_RU_WHITELIST_ANCHORS='["geosite:category-gov-ru","domain:gosuslugi.ru"]'
+RWX_ROUTING_BACKUP_DIR="${RWX_ROUTING_BACKUP_DIR:-/opt/remnawave/backup/routing}"
+RWX_DIRECT_TAG="DIRECT"
+
+rwx_ru_whitelist_json() {
+    printf '%s\n' "${RWX_RU_WHITELIST_GEOSITE[@]}" "${RWX_RU_WHITELIST_DOMAINS[@]}" | jq -R . | jq -sc 'map(select(length > 0))'
+}
+
+# Pure jq transform: config JSON in, config JSON out. Only .routing.rules
+# (and, when missing, a DIRECT freedom outbound) change.
+#  - an existing whitelist rule is replaced in place (no duplicates);
+#  - otherwise the rule goes right after the last geoip:private /
+#    geosite:private / bittorrent BLOCK rule, i.e. before bridge
+#    (vlessRoute) and any other routing rules.
+rwx_routing_apply_whitelist() {
+    local config_json="$1" list
+    list=$(rwx_ru_whitelist_json) || return 1
+    echo "$config_json" | jq -c --argjson list "$list" --argjson anchors "$RWX_RU_WHITELIST_ANCHORS" --arg direct "$RWX_DIRECT_TAG" '
+        def is_wl: ((.outboundTag // "") == $direct)
+            and ((.domain // []) | any(. as $d | $anchors | index($d)));
+        def is_block: ((.outboundTag // "") | ascii_upcase) == "BLOCK"
+            and (((.ip // []) | index("geoip:private"))
+                 or ((.domain // []) | index("geosite:private"))
+                 or ((.protocol // []) | index("bittorrent")));
+        { domain: $list, outboundTag: $direct } as $rule
+        | (.routing.rules // []) as $rules
+        | ([$rules | to_entries[] | select(.value | is_wl) | .key]) as $wl
+        | (if ($wl | length) > 0 then
+               ($rules | to_entries | map(
+                   if .key == $wl[0] then $rule
+                   elif (.value | is_wl) then empty
+                   else .value end))
+           else
+               ([$rules | to_entries[] | select(.value | is_block) | .key] | last) as $lb
+               | (if $lb == null then 0 else $lb + 1 end) as $at
+               | $rules[:$at] + [$rule] + $rules[$at:]
+           end) as $new
+        | (if ((.outbounds // []) | any((.tag // "") == $direct)) then .
+           else .outbounds = ((.outbounds // []) + [{ tag: $direct, protocol: "freedom" }]) end)
+        | .routing = ((.routing // {}) + { rules: $new })'
+}
+
+# Pure jq transform: drop only the whitelist rule(s).
+rwx_routing_remove_whitelist() {
+    local config_json="$1"
+    echo "$config_json" | jq -c --argjson anchors "$RWX_RU_WHITELIST_ANCHORS" --arg direct "$RWX_DIRECT_TAG" '
+        def is_wl: ((.outboundTag // "") == $direct)
+            and ((.domain // []) | any(. as $d | $anchors | index($d)));
+        if .routing.rules then .routing.rules |= map(select(is_wl | not)) else . end'
+}
+
+rwx_routing_has_whitelist() {
+    echo "$1" | jq -e --argjson anchors "$RWX_RU_WHITELIST_ANCHORS" --arg direct "$RWX_DIRECT_TAG" '
+        (.routing.rules // []) | any(((.outboundTag // "") == $direct)
+            and ((.domain // []) | any(. as $d | $anchors | index($d))))' >/dev/null 2>&1
+}
+
+# Put a saved routing object back into a config (inbounds/outbounds stay
+# as they are now). A backup of a profile without routing removes it.
+rwx_routing_restore_into() {
+    local config_json="$1" routing_json="$2"
+    echo "$config_json" | jq -c --argjson r "$routing_json" 'if $r == null then del(.routing) else .routing = $r end'
+}
+
+# Save {uuid,name,timestamp,reason,routing} before a routing change.
+# Prints the backup file path.
+rwx_routing_backup() {
+    local uuid="$1" name="$2" config_json="$3" reason="${4:-change}"
+    local dir="$RWX_ROUTING_BACKUP_DIR" ts stamp file n=1
+    mkdir -p "$dir" 2>/dev/null || return 1
+    chmod 700 "$dir" 2>/dev/null || true
+    ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    # Nanoseconds keep same-second backups in order (newest-first sort).
+    stamp=$(date -u +%Y%m%d-%H%M%S-%N)
+    file="$dir/${stamp}_${uuid}.json"
+    while [ -e "$file" ]; do
+        n=$((n + 1))
+        file="$dir/${stamp}-${n}_${uuid}.json"
+    done
+    echo "$config_json" | jq -c --arg u "$uuid" --arg name "$name" --arg ts "$ts" --arg reason "$reason" '{
+        uuid: $u, name: $name, timestamp: $ts, reason: $reason, routing: (.routing // null)
+    }' > "$file" 2>/dev/null || { rm -f "$file"; return 1; }
+    chmod 600 "$file" 2>/dev/null || true
+    printf '%s' "$file"
+}
+
+# Backups, newest first: "path<TAB>timestamp<TAB>name<TAB>reason" per line.
+rwx_routing_backups_list() {
+    local dir="$RWX_ROUTING_BACKUP_DIR" f
+    [ -d "$dir" ] || return 0
+    while IFS= read -r f; do
+        [ -f "$f" ] || continue
+        jq -r --arg f "$f" 'select(has("routing") and (.uuid|type)=="string")
+            | [$f, (.timestamp // ""), (.name // ""), (.reason // "")] | @tsv' "$f" 2>/dev/null
+    done < <(ls -1 "$dir"/*.json 2>/dev/null | sort -r)
+}
+
+# Fetch one profile: sets RWX_PROFILE_NAME / RWX_PROFILE_CONFIG.
+rwx_profile_fetch() {
+    local uuid="$1" resp
+    RWX_PROFILE_NAME=""
+    RWX_PROFILE_CONFIG=""
+    resp=$(rwx_api GET /api/config-profiles) || true
+    RWX_PROFILE_CONFIG=$(echo "$resp" | jq -c --arg u "$uuid" '
+        (.response.configProfiles // .response // []) | map(select(.uuid==$u)) | first | .config // empty' 2>/dev/null)
+    RWX_PROFILE_NAME=$(echo "$resp" | jq -r --arg u "$uuid" '
+        (.response.configProfiles // .response // []) | map(select(.uuid==$u)) | first | .name // empty' 2>/dev/null)
+    if [ -z "$RWX_PROFILE_CONFIG" ] || [ "$RWX_PROFILE_CONFIG" = "null" ]; then
+        resp=$(rwx_api GET "/api/config-profiles/$uuid") || true
+        RWX_PROFILE_CONFIG=$(echo "$resp" | jq -c '.response.config // empty' 2>/dev/null)
+        RWX_PROFILE_NAME=$(echo "$resp" | jq -r '.response.name // empty' 2>/dev/null)
+    fi
+    if [ -z "$RWX_PROFILE_CONFIG" ] || [ "$RWX_PROFILE_CONFIG" = "null" ]; then
+        RWX_LAST_ERROR="config profile has no Xray config"
+        return 1
+    fi
+    return 0
+}
+
+rwx_profile_patch_config() {
+    local uuid="$1" config_json="$2" body resp
+    body=$(jq -nc --arg u "$uuid" --argjson config "$config_json" '{uuid:$u, config:$config}')
+    resp=$(rwx_api PATCH /api/config-profiles "$body")
+    if ! echo "$resp" | jq -e '.response.uuid // .response.config' >/dev/null 2>&1; then
+        RWX_LAST_ERROR="could not update the config profile"
+        return 1
+    fi
+    return 0
+}
+
+# Backup, transform, PATCH. $2 is apply | remove.
+rwx_profile_routing_change() {
+    local uuid="$1" action="$2" new_config backup
+    rwx_profile_fetch "$uuid" || return 1
+    case "$action" in
+        apply) new_config=$(rwx_routing_apply_whitelist "$RWX_PROFILE_CONFIG") ;;
+        remove)
+            if ! rwx_routing_has_whitelist "$RWX_PROFILE_CONFIG"; then
+                echo -e "${COLOR_YELLOW}$(rwx_msg RWX_WL_NOT_FOUND "$RWX_PROFILE_NAME")${COLOR_RESET}"
+                return 0
+            fi
+            new_config=$(rwx_routing_remove_whitelist "$RWX_PROFILE_CONFIG")
+            ;;
+        *) RWX_LAST_ERROR="unknown routing action"; return 1 ;;
+    esac
+    if [ -z "$new_config" ] || [ "$new_config" = "null" ]; then
+        RWX_LAST_ERROR="could not build the routing rules"
+        return 1
+    fi
+    if [ "$(echo "$new_config" | jq -S -c .)" = "$(echo "$RWX_PROFILE_CONFIG" | jq -S -c .)" ]; then
+        echo "$(rwx_msg RWX_WL_UNCHANGED "$RWX_PROFILE_NAME")"
+        return 0
+    fi
+    backup=$(rwx_routing_backup "$uuid" "$RWX_PROFILE_NAME" "$RWX_PROFILE_CONFIG" "whitelist-$action") || {
+        RWX_LAST_ERROR="could not save a routing backup in $RWX_ROUTING_BACKUP_DIR"
+        return 1
+    }
+    echo "$(rwx_msg RWX_ROUTING_BACKUP_SAVED "$backup")"
+    rwx_profile_patch_config "$uuid" "$new_config" || return 1
+    if [ "$action" = "apply" ]; then
+        echo -e "${COLOR_GREEN}$(rwx_msg RWX_WL_APPLIED "$RWX_PROFILE_NAME")${COLOR_RESET}"
+    else
+        echo -e "${COLOR_GREEN}$(rwx_msg RWX_WL_REMOVED "$RWX_PROFILE_NAME")${COLOR_RESET}"
+    fi
+    return 0
+}
+
+rwx_apply_ru_whitelist() { rwx_profile_routing_change "$1" apply; }
+rwx_remove_ru_whitelist() { rwx_profile_routing_change "$1" remove; }
+
+# Restore the routing saved in a backup file into its profile. The current
+# routing is saved first, so a rollback can itself be rolled back.
+rwx_routing_rollback() {
+    local file="$1" uuid routing new_config backup
+    if ! jq -e 'has("routing") and (.uuid|type)=="string"' "$file" >/dev/null 2>&1; then
+        RWX_LAST_ERROR="not a routing backup: $file"
+        return 1
+    fi
+    uuid=$(jq -r '.uuid' "$file")
+    routing=$(jq -c '.routing' "$file")
+    rwx_profile_fetch "$uuid" || return 1
+    backup=$(rwx_routing_backup "$uuid" "$RWX_PROFILE_NAME" "$RWX_PROFILE_CONFIG" "pre-rollback") || {
+        RWX_LAST_ERROR="could not save a routing backup in $RWX_ROUTING_BACKUP_DIR"
+        return 1
+    }
+    echo "$(rwx_msg RWX_ROUTING_BACKUP_SAVED "$backup")"
+    new_config=$(rwx_routing_restore_into "$RWX_PROFILE_CONFIG" "$routing") || return 1
+    rwx_profile_patch_config "$uuid" "$new_config" || return 1
+    echo -e "${COLOR_GREEN}$(rwx_msg RWX_ROLLBACK_OK "$RWX_PROFILE_NAME" "$(jq -r '.timestamp // ""' "$file")")${COLOR_RESET}"
+    return 0
+}
+
+# Profile picker. Sets RWX_PICKED_PROFILE / RWX_PICKED_PROFILE_NAME.
+# A single profile is picked without asking when $1 is "auto".
+rwx_pick_profile() {
+    local mode="${1:-ask}" resp entries=() entry i pick
+    RWX_PICKED_PROFILE=""
+    RWX_PICKED_PROFILE_NAME=""
+    resp=$(rwx_api GET /api/config-profiles) || true
+    while IFS= read -r entry; do
+        [ -n "$entry" ] && entries+=("$entry")
+    done < <(echo "$resp" | jq -r '(.response.configProfiles // .response // [])[]? | "\(.uuid)\t\(.name)"' 2>/dev/null)
+    if [ "${#entries[@]}" -eq 0 ]; then
+        RWX_LAST_ERROR="could not read config profiles"
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "$RWX_LAST_ERROR")${COLOR_RESET}"
+        return 1
+    fi
+    if [ "${#entries[@]}" -eq 1 ] && [ "$mode" = "auto" ]; then
+        RWX_PICKED_PROFILE="${entries[0]%%$'\t'*}"
+        RWX_PICKED_PROFILE_NAME="${entries[0]#*$'\t'}"
+        return 0
+    fi
+    echo -e ""
+    echo -e "${COLOR_GREEN}$(rwx_msg RWX_WL_PICK_PROFILE)${COLOR_RESET}"
+    echo -e ""
+    i=1
+    for entry in "${entries[@]}"; do
+        echo -e "${COLOR_YELLOW}${i}. ${entry#*$'\t'}${COLOR_RESET}"
+        i=$((i + 1))
+    done
+    echo -e ""
+    echo -e "${COLOR_YELLOW}0. $(rwx_msg EXIT)${COLOR_RESET}"
+    echo -e ""
+    reading "$(printf "$(rwx_msg MANAGE_PANEL_NODE_PROMPT)" "${#entries[@]}")" pick || return 1
+    [ "$pick" = "0" ] && return 1
+    if [ "$pick" -ge 1 ] 2>/dev/null && [ "$pick" -le "${#entries[@]}" ]; then
+        RWX_PICKED_PROFILE="${entries[$((pick - 1))]%%$'\t'*}"
+        RWX_PICKED_PROFILE_NAME="${entries[$((pick - 1))]#*$'\t'}"
+        return 0
+    fi
+    return 1
+}
+
+# Yes only for an explicit y/yes/д/да; Enter or EOF means No.
+rwx_ask_default_no() {
+    local q="$1" ans=""
+    reading "$q (y/N)" ans || return 1
+    ans="${ans//[[:space:]]/}"
+    case "${ans,,}" in
+        y|yes|д|да) return 0 ;;
+    esac
+    return 1
+}
+
+# Optional turnkey step (default No). RWX_RU_WHITELIST=yes|no skips the
+# question for unattended runs. Never fails the turnkey setup.
+rwx_offer_ru_whitelist() {
+    case "${RWX_RU_WHITELIST:-}" in
+        no|n|0|false) return 0 ;;
+        yes|y|1|true) ;;
+        *)
+            type reading >/dev/null 2>&1 || return 0
+            rwx_ask_default_no "$(rwx_msg RWX_WL_TURNKEY_ASK)" || return 0
+            ;;
+    esac
+    rwx_pick_profile auto || return 0
+    if ! rwx_apply_ru_whitelist "$RWX_PICKED_PROFILE"; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "${RWX_LAST_ERROR:-unknown error}")${COLOR_RESET}"
+    fi
+    return 0
+}
+
+# Shared menu prologue: panel present, API module and token loaded.
+rwx_menu_api_ready() {
+    if ! type panel_is_installed >/dev/null 2>&1 || ! panel_is_installed; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_NO_PANEL)${COLOR_RESET}"
+        return 1
+    fi
+    if type load_api_module >/dev/null 2>&1; then
+        load_api_module || {
+            echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "API module not loaded")${COLOR_RESET}"
+            return 1
+        }
+    fi
+    local token=""
+    if type get_panel_token >/dev/null 2>&1 && get_panel_token; then
+        token=$(cat "${TOKEN_FILE:-}" 2>/dev/null || true)
+    fi
+    if [ -z "$token" ]; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "could not authenticate with the panel")${COLOR_RESET}"
+        return 1
+    fi
+    RWX_API_HOST="127.0.0.1:3000"
+    RWX_API_TOKEN="$token"
+    return 0
+}
+
+# Menu: apply the whitelist rule to a picked profile.
+manage_rwx_ru_whitelist() {
+    rwx_menu_api_ready || return 0
+    echo -e "${COLOR_GRAY}$(rwx_msg RWX_WL_HINT)${COLOR_RESET}"
+    rwx_pick_profile || return 0
+    if ! rwx_apply_ru_whitelist "$RWX_PICKED_PROFILE"; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "${RWX_LAST_ERROR:-unknown error}")${COLOR_RESET}"
+    fi
+    return 0
+}
+
+# Menu: restore routing from a backup, or drop only the whitelist rule.
+manage_rwx_routing_rollback() {
+    rwx_menu_api_ready || return 0
+    echo -e ""
+    echo -e "${COLOR_GREEN}$(rwx_msg RWX_ROLLBACK_TITLE)${COLOR_RESET}"
+    echo -e ""
+    echo -e "${COLOR_YELLOW}1. $(rwx_msg RWX_ROLLBACK_FROM_BACKUP)${COLOR_RESET}"
+    echo -e "${COLOR_YELLOW}2. $(rwx_msg RWX_WL_REMOVE_MENU)${COLOR_RESET}"
+    echo -e ""
+    echo -e "${COLOR_YELLOW}0. $(rwx_msg EXIT)${COLOR_RESET}"
+    echo -e ""
+    local opt
+    reading "$(printf "$(rwx_msg MANAGE_PANEL_NODE_PROMPT)" 2)" opt || return 0
+    case "$opt" in
+        1) rwx_routing_rollback_menu ;;
+        2)
+            rwx_pick_profile || return 0
+            if ! rwx_remove_ru_whitelist "$RWX_PICKED_PROFILE"; then
+                echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "${RWX_LAST_ERROR:-unknown error}")${COLOR_RESET}"
+            fi
+            ;;
+    esac
+    return 0
+}
+
+rwx_routing_rollback_menu() {
+    local lines=() line i pick file ts name reason
+    while IFS= read -r line; do
+        [ -n "$line" ] && lines+=("$line")
+    done < <(rwx_routing_backups_list)
+    if [ "${#lines[@]}" -eq 0 ]; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_ROLLBACK_NONE "$RWX_ROUTING_BACKUP_DIR")${COLOR_RESET}"
+        return 0
+    fi
+    echo -e ""
+    i=1
+    for line in "${lines[@]}"; do
+        IFS=$'\t' read -r file ts name reason <<<"$line"
+        echo -e "${COLOR_YELLOW}${i}. ${ts} — ${name}${COLOR_RESET} ${COLOR_GRAY}(${reason})${COLOR_RESET}"
+        i=$((i + 1))
+    done
+    echo -e ""
+    echo -e "${COLOR_YELLOW}0. $(rwx_msg EXIT)${COLOR_RESET}"
+    echo -e ""
+    reading "$(printf "$(rwx_msg MANAGE_PANEL_NODE_PROMPT)" "${#lines[@]}")" pick || return 0
+    [ "$pick" = "0" ] && return 0
+    if ! { [ "$pick" -ge 1 ] 2>/dev/null && [ "$pick" -le "${#lines[@]}" ]; }; then
+        return 0
+    fi
+    IFS=$'\t' read -r file ts name reason <<<"${lines[$((pick - 1))]}"
+    rwx_ask_default_no "$(rwx_msg RWX_ROLLBACK_CONFIRM "$name" "$ts")" || return 0
+    if ! rwx_routing_rollback "$file"; then
+        echo -e "${COLOR_YELLOW}$(rwx_msg RWX_PROVISION_FAIL "${RWX_LAST_ERROR:-unknown error}")${COLOR_RESET}"
+    fi
+    return 0
 }
