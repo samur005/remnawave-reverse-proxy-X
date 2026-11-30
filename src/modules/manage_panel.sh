@@ -81,6 +81,8 @@ show_manage_panel_menu() {
     local opt_upgrade="__none__"
     local opt_minclientver="__none__"
     local opt_turnkey="__none__"
+    local opt_ru_whitelist="__none__"
+    local opt_routing_rollback="__none__"
     local opt_edition="__none__"
     local opt_rollback="__none__"
 
@@ -104,6 +106,14 @@ show_manage_panel_menu() {
         last=$((last + 1))
         opt_turnkey=$last
         echo -e "${COLOR_YELLOW}${last}. ${LANG[MENU_RWX_TURNKEY]}${COLOR_RESET}"
+
+        last=$((last + 1))
+        opt_ru_whitelist=$last
+        echo -e "${COLOR_YELLOW}${last}. ${LANG[MENU_RWX_RU_WHITELIST]}${COLOR_RESET}"
+
+        last=$((last + 1))
+        opt_routing_rollback=$last
+        echo -e "${COLOR_YELLOW}${last}. ${LANG[MENU_RWX_ROUTING_ROLLBACK]}${COLOR_RESET}"
     fi
 
     last=$((last + 1))
@@ -167,6 +177,30 @@ show_manage_panel_menu() {
             fi
             if type manage_remnawave_x_turnkey >/dev/null 2>&1; then
                 manage_remnawave_x_turnkey
+            else
+                printf "${COLOR_RED}${LANG[MODULE_LOAD_FAILED]}${COLOR_RESET}\n" provision_remnawave_x
+            fi
+            sleep 2
+            show_manage_panel_menu
+            ;;
+        "$opt_ru_whitelist")
+            if type load_provision_remnawave_x_module >/dev/null 2>&1; then
+                load_provision_remnawave_x_module || true
+            fi
+            if type manage_rwx_ru_whitelist >/dev/null 2>&1; then
+                manage_rwx_ru_whitelist
+            else
+                printf "${COLOR_RED}${LANG[MODULE_LOAD_FAILED]}${COLOR_RESET}\n" provision_remnawave_x
+            fi
+            sleep 2
+            show_manage_panel_menu
+            ;;
+        "$opt_routing_rollback")
+            if type load_provision_remnawave_x_module >/dev/null 2>&1; then
+                load_provision_remnawave_x_module || true
+            fi
+            if type manage_rwx_routing_rollback >/dev/null 2>&1; then
+                manage_rwx_routing_rollback
             else
                 printf "${COLOR_RED}${LANG[MODULE_LOAD_FAILED]}${COLOR_RESET}\n" provision_remnawave_x
             fi

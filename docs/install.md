@@ -59,7 +59,7 @@ bash <(curl -Ls https://cdn.jsdelivr.net/gh/samur005/remnawave-reverse-proxy-X@m
 
 Страница подписок в редакции Official — `remnawave/subscription-page:latest`. В редакции Remnawave X — `ghcr.io/samur005/subscription-page-x:latest` (форк с названием Remnawave X). В форке на странице есть карточка **AntiBS2client** со ссылкой на [релизы](https://github.com/samur005/AntiBS2client-releases/releases/latest) и иконкой из исходников приложения. Caddy (как и Nginx) передаёт на страницу заголовки `X-Forwarded-Proto` и `X-Forwarded-For`: без них корень официальной страницы подписки отвечает 502, хотя путь `https://<подписка>/<shortUuid>` может открываться.
 
-Выбор запоминается в `/usr/local/remnawave_reverse/edition` (`official` или `custom`). Позже его можно сменить в меню управления панелью: пункт «Переключить Official / Remnawave X». Обычный `docker compose pull` после этого не подменит панель и ноду «чужими» образами: установщик переписывает строки `image:` под сохранённую редакцию. Тег `:3` у `backend-x` следует за линейкой Remnawave X (в том числе сборки вроде `3.4.11-x.6`).
+Выбор запоминается в `/usr/local/remnawave_reverse/edition` (`official` или `custom`). Позже его можно сменить в меню управления панелью: пункт «Переключить Official / Remnawave X». Обычный `docker compose pull` после этого не подменит панель и ноду «чужими» образами: установщик переписывает строки `image:` под сохранённую редакцию. Тег `:3` у `backend-x` следует за линейкой Remnawave X (в том числе сборки вроде `3.4.11-x.10`).
 
 Для работы qWDTT нужна именно редакция Remnawave X (вариант 2).
 
@@ -105,6 +105,15 @@ bash <(curl -Ls https://cdn.jsdelivr.net/gh/samur005/remnawave-reverse-proxy-X@m
 
 Хеши VK создаются в панели, в настройках qWDTT. Установщик хеши не генерирует и session cookies (`remixsid`) не подставляет и не запрашивает на шаге установки. Опция `autoVkHash` только включается в панели как настройка.
 
+## Белые списки РФ в DIRECT и откат маршрутизации
+
+Для профиля ноды **в России** (входная нода, которая остальной трафик отправляет в мосты) установщик умеет добавить одно правило маршрутизации: российские сервисы из белого списка идут напрямую через `DIRECT`. В списке категории `geosite` (`category-gov-ru`, `category-bank-ru`, `sber`, `tbank-ru`, `yandex`, `vk`, `mailru-group`, `ozon`, `wildberries`, `avito`, `category-retail-ru`, `mts-ru`, `t2-ru`, `rutube`) и домены `gosuslugi.ru`, `nalog.ru`, `megafon.ru`, `beeline.ru`, `rzd.ru` и другие. Список правится в начале блока в `src/modules/provision_remnawave_x.sh` (массивы `RWX_RU_WHITELIST_GEOSITE` и `RWX_RU_WHITELIST_DOMAINS`). Зарубежным нодам правило не нужно.
+
+- При настройке под ключ скрипт спрашивает «Добавить белые списки РФ в DIRECT?». По умолчанию — **нет** (Enter). Если профилей несколько, предложит выбрать. Без вопросов: `RWX_RU_WHITELIST=yes` или `RWX_RU_WHITELIST=no`.
+- В меню управления панелью: «Белые списки РФ в DIRECT для профиля» и «Откатить маршрутизацию из бэкапа».
+- Правило ставится после блокировок `geoip:private` / `geosite:private` / `bittorrent` и перед правилами мостов (`vlessRoute`) и остальными. Повторный запуск обновляет правило на месте, без дублей. Если в профиле нет аутбаунда `DIRECT`, добавляется `{"tag":"DIRECT","protocol":"freedom"}`. Инбаунды, аутбаунды и прочие правила не трогаются. В правиле только стандартные поля Xray (`domain`, `outboundTag`).
+- Перед каждым изменением маршрутизации старый `routing` профиля сохраняется в `/opt/remnawave/backup/routing/` (uuid и имя профиля, время, причина). Откат показывает бэкапы от новых к старым, возвращает в профиль только `routing` (инбаунды и аутбаунды остаются текущими) и перед этим сохраняет снимок «pre-rollback», так что откат тоже можно откатить. Там же есть пункт «Удалить только правило белых списков РФ».
+
 ## qWDTT вручную (если что-то нужно добавить позже)
 
 qWDTT — отдельный сайдкар на ноде, не инбаунд Xray. Существующие Reality-хосты он не заменяет.
@@ -116,7 +125,7 @@ qWDTT — отдельный сайдкар на ноде, не инбаунд X
 ## Обновление и образы
 
 - Обновление установщика и стека — через меню `rr` (управление панелью / обновление). Для редакции Remnawave X подтягиваются `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` и `ghcr.io/samur005/subscription-page-x`. Официальная редакция по-прежнему ставит `remnawave/backend`, `remnawave/node` и `remnawave/subscription-page`.
-- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Теги `:3` и `:latest` движутся вместе с линейкой, можно закрепить конкретный, например `3.4.11-x.6`.
+- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Теги `:3` и `:latest` движутся вместе с линейкой, можно закрепить конкретный, например `3.4.11-x.10`.
 - Фронт панели вшит в образ `backend-x` из релизов [samur005/frontend-X](https://github.com/samur005/frontend-X/releases) (zip `remnawave-frontend.zip`).
 - Образ ноды: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), обычно тег `:latest`.
 - Перед обновлением установщик сохраняет копию compose и `.env` в `/opt/remnawave/backup/update-<дата>/` и умеет откатиться, если подъём не удался.
