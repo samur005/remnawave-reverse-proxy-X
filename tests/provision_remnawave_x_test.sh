@@ -105,6 +105,12 @@ out="$(manage_remnawave_x_turnkey)"
 echo "$out" | grep -q "skipped (Official edition or no node)" || fail "official edition should show RWX_PROVISION_SKIP, got: $out"
 pass "menu turnkey skips Official edition"
 
+# jq calls that build JSON only from --arg/--argjson must use -n: with
+# stdin closed or redirected they used to print nothing (empty bodies).
+got=$(rwx_build_missing_inbounds '{"inbounds":[{"protocol":"vless","port":443},{"protocol":"hysteria","port":8447}]}' localhost "22 443" </dev/null)
+echo "$got" | jq -e 'map(.protocol) == ["trojan","shadowsocks"]' >/dev/null || fail "missing inbounds must build with stdin closed, got: $got"
+pass "missing inbounds build without stdin"
+
 # --- RU whitelist DIRECT routing + routing backup / rollback ----------------
 # Fake panel: one profile kept in a file, PATCH rewrites it. No network.
 fake=$(mktemp -d)

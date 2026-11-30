@@ -231,7 +231,7 @@ rwx_build_missing_inbounds() {
     if ! rwx_profile_has_proto "$config_json" "trojan"; then
         port=$(rwx_pick_port 8443 "$taken") || return 1
         taken="$taken $port"
-        missing_json=$(jq -c --argjson acc "$missing_json" --argjson port "$port" '
+        missing_json=$(jq -nc --argjson acc "$missing_json" --argjson port "$port" '
             $acc + [{
                 tag: "RWX_trojan",
                 port: $port,
@@ -244,7 +244,7 @@ rwx_build_missing_inbounds() {
     if ! rwx_profile_has_proto "$config_json" "shadowsocks"; then
         port=$(rwx_pick_port 8388 "$taken") || return 1
         taken="$taken $port"
-        missing_json=$(jq -c --argjson acc "$missing_json" --argjson port "$port" '
+        missing_json=$(jq -nc --argjson acc "$missing_json" --argjson port "$port" '
             $acc + [{
                 tag: "RWX_shadowsocks",
                 port: $port,
@@ -258,7 +258,7 @@ rwx_build_missing_inbounds() {
         port=$(rwx_pick_port 8447 "$taken") || return 1
         taken="$taken $port"
         cert_json=$(rwx_selfsigned_tls_json "$public_host") || return 1
-        missing_json=$(jq -c --argjson acc "$missing_json" --argjson port "$port" --argjson tls "$cert_json" '
+        missing_json=$(jq -nc --argjson acc "$missing_json" --argjson port "$port" --argjson tls "$cert_json" '
             $acc + [{
                 tag: "RWX_hysteria2",
                 port: $port,
@@ -409,7 +409,7 @@ provision_remnawave_x_turnkey_body() {
     if [ "$extra_json" != "[]" ]; then
         new_config=$(jq -c --argjson extra "$extra_json" '.inbounds += $extra' <<<"$config_json")
         local patch body resp
-        body=$(jq -c --arg u "$profile_uuid" --argjson config "$new_config" '{uuid:$u, config:$config}')
+        body=$(jq -nc --arg u "$profile_uuid" --argjson config "$new_config" '{uuid:$u, config:$config}')
         resp=$(rwx_api PATCH /api/config-profiles "$body")
         if ! echo "$resp" | jq -e '.response.uuid // .response.config' >/dev/null 2>&1; then
             RWX_LAST_ERROR="could not update the config profile"
@@ -436,14 +436,14 @@ provision_remnawave_x_turnkey_body() {
 
     local existing_active union_inbounds
     existing_active=$(echo "$node_json" | jq -c '[.configProfile.activeInbounds[]? | if type=="object" then .uuid else . end]')
-    union_inbounds=$(jq -c --argjson a "$existing_active" --argjson b "$managed_uuids" '$a + $b | unique')
+    union_inbounds=$(jq -nc --argjson a "$existing_active" --argjson b "$managed_uuids" '$a + $b | unique')
     local need_bind
-    need_bind=$(jq -e --argjson a "$existing_active" --argjson b "$managed_uuids" '
+    need_bind=$(jq -ne --argjson a "$existing_active" --argjson b "$managed_uuids" '
         ($b - $a) | length > 0
     ' >/dev/null 2>&1 && echo 1 || echo 0)
     if [ "$need_bind" = "1" ]; then
         local nbody nresp
-        nbody=$(jq -c --arg u "$node_uuid" --arg p "$profile_uuid" --argjson ib "$union_inbounds" \
+        nbody=$(jq -nc --arg u "$node_uuid" --arg p "$profile_uuid" --argjson ib "$union_inbounds" \
             '{uuid:$u, configProfile:{activeConfigProfileUuid:$p, activeInbounds:$ib}}')
         nresp=$(rwx_api PATCH /api/nodes "$nbody")
         if ! echo "$nresp" | jq -e '.response.uuid' >/dev/null 2>&1; then
@@ -514,7 +514,7 @@ rwx_ensure_squad() {
 
     if [ -z "$pick" ] || [ "$pick" = "null" ]; then
         local body resp
-        body=$(jq -c --argjson ib "$managed_uuids" '{name:"Remnawave X", inbounds:$ib, includeQwdtt:true}')
+        body=$(jq -nc --argjson ib "$managed_uuids" '{name:"Remnawave X", inbounds:$ib, includeQwdtt:true}')
         resp=$(rwx_api POST /api/internal-squads "$body")
         if ! echo "$resp" | jq -e '.response.uuid' >/dev/null 2>&1; then
             RWX_LAST_ERROR="could not create the default squad"
@@ -526,14 +526,14 @@ rwx_ensure_squad() {
     local suuid existing merged include already
     suuid=$(echo "$pick" | jq -r '.uuid')
     existing=$(echo "$pick" | jq -c '[.inbounds[]? | if type=="object" then .uuid else . end]')
-    merged=$(jq -c --argjson a "$existing" --argjson b "$managed_uuids" '$a + $b | unique')
+    merged=$(jq -nc --argjson a "$existing" --argjson b "$managed_uuids" '$a + $b | unique')
     include=$(echo "$pick" | jq -r '.includeQwdtt // false')
-    already=$(jq -e --argjson a "$existing" --argjson b "$managed_uuids" '($b-$a|length)==0' >/dev/null 2>&1 && echo 1 || echo 0)
+    already=$(jq -ne --argjson a "$existing" --argjson b "$managed_uuids" '($b-$a|length)==0' >/dev/null 2>&1 && echo 1 || echo 0)
     if [ "$already" = "1" ] && [ "$include" = "true" ]; then
         return 0
     fi
     local body resp
-    body=$(jq -c --arg u "$suuid" --argjson ib "$merged" '{uuid:$u, inbounds:$ib, includeQwdtt:true}')
+    body=$(jq -nc --arg u "$suuid" --argjson ib "$merged" '{uuid:$u, inbounds:$ib, includeQwdtt:true}')
     resp=$(rwx_api PATCH /api/internal-squads "$body")
     if ! echo "$resp" | jq -e '.response.uuid' >/dev/null 2>&1; then
         RWX_LAST_ERROR="could not update the default squad"
@@ -643,7 +643,7 @@ rwx_ensure_qwdtt() {
     auto=$(echo "$view" | jq -r '.response.autoVkHash // false')
 
     local merged_nodes want_sub body resp need_patch=0
-    merged_nodes=$(jq -c --argjson a "$nodes_now" --arg n "$node_uuid" '$a + [$n] | unique')
+    merged_nodes=$(jq -nc --argjson a "$nodes_now" --arg n "$node_uuid" '$a + [$n] | unique')
     want_sub="$sub_now"
     if [ -z "$sub_now" ] && [ -n "$public_host" ] && ! rwx_is_private_address "$public_host"; then
         want_sub="$public_host"
@@ -651,7 +651,7 @@ rwx_ensure_qwdtt() {
     if [ "$enabled" != "true" ] || [ "$auto" != "true" ]; then
         need_patch=1
     fi
-    if ! jq -e --argjson a "$nodes_now" --arg n "$node_uuid" '$a|index($n)' >/dev/null 2>&1; then
+    if ! jq -ne --argjson a "$nodes_now" --arg n "$node_uuid" '$a|index($n)' >/dev/null 2>&1; then
         need_patch=1
     fi
     if [ "$want_sub" != "$sub_now" ]; then
