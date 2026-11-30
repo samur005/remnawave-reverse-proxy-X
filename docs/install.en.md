@@ -19,8 +19,9 @@ A practical guide for the [samur005/remnawave-reverse-proxy-X](https://github.co
   - 80/tcp (certificate issuance);
   - 443/tcp (HTTPS and Xray);
   - for qWDTT on the node: **56000/tcp and 56000/udp** (peer), **56001/udp** (sidecar WireGuard), **56003/udp** (raw);
+  - for AmneziaWG (AWG) on the node: **51820/udp** (default AWG server port);
   - for Remnawave X managed inbounds (this edition only): usually **8443/tcp** (Trojan), **8388/tcp and 8388/udp** (Shadowsocks), **8447/udp** (Hysteria2) — the installer opens the ports it picks.
-  Do not open client port `9000` on the server: it is local to the phone. If you change sidecar ports in the panel, open those instead of the defaults.
+  Do not open client port `9000` on the server: it is local to the phone. If you change the qWDTT sidecar ports or the AWG server port in the panel, open those instead of the defaults.
 - Port 443 must not be taken by another service.
 
 ## How to run the installer
@@ -55,13 +56,13 @@ The script then asks which web server to use (NGINX or Caddy) and for the domain
 On the first install (if no edition is saved yet) the script asks which images to use:
 
 1. **Official Remnawave** — `remnawave/backend:3` and `remnawave/node:latest`. No qWDTT UI.
-2. **Remnawave X with qWDTT** — `ghcr.io/samur005/backend-x:3` and `ghcr.io/samur005/node-x:latest`. The panel gets a qWDTT section; the node runs the sidecar.
+2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3` and `ghcr.io/samur005/node-x:latest`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
 
 The Official edition uses `remnawave/subscription-page:latest`. Remnawave X uses `ghcr.io/samur005/subscription-page-x:latest` (the fork branded Remnawave X). That page includes an **AntiBS2client** card with a download link to [the GitHub releases](https://github.com/samur005/AntiBS2client-releases/releases/latest) and the app icon from the program sources. Caddy (and Nginx) forward `X-Forwarded-Proto` and `X-Forwarded-For` to the subscription page: without those headers the official page root returns 502, even if `https://<sub>/<shortUuid>` still opens.
 
 The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition. The `:3` tag on `backend-x` tracks the Remnawave X line (including builds such as `3.4.11-x.10`).
 
-qWDTT requires the Remnawave X edition (option 2).
+qWDTT and AmneziaWG require the Remnawave X edition (option 2).
 
 ## What to enter for the panel, subscription and node
 
@@ -91,7 +92,7 @@ Further management is the `rr` command: status, logs, updates, CLI, edition swit
 
 If you installed the **panel and node together** in the Remnawave X edition, the installer finishes the following automatically and idempotently after the panel is up:
 
-1. Adds any missing managed inbounds that go into the squad and the subscription: VLESS Reality is already created on 443 (dest `/dev/shm/nginx.sock`, serverNames = the node domain, Reality keys are generated), plus Trojan, Shadowsocks and Hysteria2 on free ports (usually 8443, 8388 and 8447/udp; 80, 443, 22, SSH and the qWDTT ports 56000/56001/56003 are left alone). Panel-only inbounds (http, mixed, dokodemo-door, wireguard, tunnel, tun) are not created.
+1. Adds any missing managed inbounds that go into the squad and the subscription: VLESS Reality is already created on 443 (dest `/dev/shm/nginx.sock`, serverNames = the node domain, Reality keys are generated), plus Trojan, Shadowsocks and Hysteria2 on free ports (usually 8443, 8388 and 8447/udp; 80, 443, 22, SSH, the qWDTT ports 56000/56001/56003 and the AWG port 51820 are left alone). Panel-only inbounds (http, mixed, dokodemo-door, wireguard, tunnel, tun) are not created.
 2. Binds those inbounds to the node the installer created.
 3. Adds them to the default squad and sets `includeQwdtt`.
 4. Creates hosts on the node’s public domain (the one you entered), including a separate qWDTT host. Remarks distinguish location/protocol, for example `Steal · Trojan`. Private addresses (`10/8`, `172.16/12`, `192.168/16`, `127/8`) are never used.
@@ -121,6 +122,23 @@ qWDTT is a sidecar on the node, not an Xray inbound. It does not replace existin
 1. “Subscription host (fallback)” (`subHost`) is **not** each node’s domain and does not need to be edited when you add nodes. It is only a fallback peer when the host address is empty and the node address is private. The turnkey install fills it for you.
 2. For distinct locations in the subscription, create **qWDTT hosts**: Hosts → New host → type **qWDTT**. Set the remark (the name/location the client sees), exactly one node in “Node (location)”, and the address and port (default 56000). The address may be left empty: the node’s public address is used. Private addresses are never put in the subscription.
 3. Members of a squad with the qWDTT flag get separate `qwdtt://` lines in the regular base64 subscription — one per eligible host, with that host’s name and the node’s public peer.
+
+## AmneziaWG (AWG)
+
+AmneziaWG is the second Remnawave X sidecar next to qWDTT (requires the Remnawave X edition and a `node-x` image with AWG support). It is not an Xray inbound: the node runs userspace `amneziawg-go`, and client traffic leaves through the sidecar NAT, not through Xray.
+
+- **Port:** **51820/udp** by default. The installer opens it in ufw on the node together with the qWDTT ports (also when a node is added from the menu). If an AWG server in the panel uses another port, open it manually: `ufw allow <port>/udp`.
+- **Node:** the `remnanode` container already runs with `network_mode: host`, `cap_add: NET_ADMIN` and `/dev/net/tun`, which is all AWG needs; the compose file does not change. The sidecar sets up forwarding and MASQUERADE itself; IPv4 forwarding on the host is normally already enabled by Docker (`sysctl net.ipv4.ip_forward` = 1).
+- Turnkey setup never assigns port 51820 to managed inbounds.
+
+To enable it:
+
+1. In the panel: **AmneziaWG** (Management menu) → enable AWG and save. The default version is **2.0** (supported by current AmneziaVPN and AntiBS2client; use 3.x only with a client that supports it).
+2. **Servers** → “Add server” on the node. Keys, a `10.8.N.0/24` subnet and obfuscation parameters are generated; the port is 51820. If the node address is private, set a public endpoint.
+3. Access: tick **“Include AmneziaWG (AWG)”** on a squad (like the qWDTT flag) or grant access manually on the AmneziaWG page.
+4. Optionally, **AWG hosts**: Hosts → New host → type **AWG**, one node, a remark (location) and the public address/port. Without hosts the subscription has one profile per server.
+
+Users get `vpn://` links (AmneziaVPN format) in the regular subscription, JSON at `/api/sub/<shortUuid>/awg` and a `.conf` file per host.
 
 ## Updates and images
 

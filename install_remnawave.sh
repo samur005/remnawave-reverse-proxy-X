@@ -472,6 +472,17 @@ open_qwdtt_client_ports() {
     ufw reload >/dev/null 2>&1 || true
 }
 
+# Default AmneziaWG (AWG) server port on a Remnawave X node (node-x sidecar,
+# userspace amneziawg-go, NAT egress). Only UDP is used. If an AWG server on
+# the node gets another listen port in the panel (AmneziaWG -> Servers),
+# open that port instead.
+RWX_AWG_PORT=51820
+open_awg_client_ports() {
+    command -v ufw >/dev/null 2>&1 || return 0
+    ufw allow "${RWX_AWG_PORT}/udp" comment 'AmneziaWG (AWG)' >/dev/null 2>&1 || true
+    ufw reload >/dev/null 2>&1 || true
+}
+
 check_os() {
     local os_id os_major
     os_id=$(sed -n 's/^ID=//p' /etc/os-release | head -n 1)

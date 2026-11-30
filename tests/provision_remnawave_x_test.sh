@@ -46,6 +46,12 @@ picked2="$(rwx_pick_port 10002 "22 80 443 56000 10002")"
 [ "$picked2" = "10003" ] || fail "expected 10003 when 10002 is taken, got $picked2"
 pass "port picker skips reserved and taken ports ($picked, $picked2)"
 
+# The default AmneziaWG (AWG) port must stay reserved for the node sidecar.
+printf '%s\n' $RWX_RESERVED_PORTS | grep -qx 51820 || fail "51820 (AWG) must be reserved"
+picked_awg="$(rwx_pick_port 51820 "$(rwx_sshd_ports)")"
+[ "$picked_awg" != "51820" ] || fail "port picker must skip the AWG port 51820"
+pass "AWG port 51820 is reserved ($picked_awg)"
+
 # Recover the selfsteal domain from a combined panel+node layout.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

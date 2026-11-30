@@ -722,6 +722,11 @@ an_auto_deploy() {
         else
             echo -e "${COLOR_YELLOW}${LANG[AN_UFW_QWDTT_FAIL]}${COLOR_RESET}" >&2
         fi
+        if re_run_host_n "$host" "ufw allow 51820/udp comment 'AmneziaWG (AWG)'" >/dev/null 2>&1; then
+            step_ok "${LANG[AN_UFW_AWG_OK]}" >&2
+        else
+            echo -e "${COLOR_YELLOW}${LANG[AN_UFW_AWG_FAIL]}${COLOR_RESET}" >&2
+        fi
     else
         echo -e "${COLOR_YELLOW}${LANG[AN_NO_PANEL_IP]}${COLOR_RESET}" >&2
     fi
