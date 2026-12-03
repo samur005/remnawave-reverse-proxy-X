@@ -3,6 +3,13 @@
 
 an_remote_compose() {
     local secret="$1" lineage="$2" ssl_source="$3"
+    # Read-only certificate mount for node-X (naive "auto" certificate source):
+    # certbot lineages need the whole /etc/letsencrypt (live/ links into
+    # archive/); copied ./ssl certificates go to a dir node-X searches too.
+    local node_cert_mount="/etc/letsencrypt:/etc/letsencrypt:ro"
+    if [ "$ssl_source" != "/etc/letsencrypt/live" ]; then
+        node_cert_mount="${ssl_source}:/var/lib/remnawave/certs:ro"
+    fi
     cat <<EOL
 x-common: &common
   ulimits:
@@ -49,6 +56,7 @@ services:
     volumes:
       - /dev/shm:/dev/shm:rw
       - /var/log/remnanode:/var/log/remnanode
+      - ${node_cert_mount}
 EOL
 }
 
@@ -159,6 +167,7 @@ services:
     volumes:
       - /dev/shm:/dev/shm:rw
       - /var/log/remnanode:/var/log/remnanode
+      - caddy_data:/var/lib/remnawave/caddy-data:ro
 
 volumes:
   caddy_data:
