@@ -343,6 +343,7 @@ installation() {
     volumes:
       - /dev/shm:/dev/shm:rw
       - /var/log/remnanode:/var/log/remnanode
+      - /etc/letsencrypt:/etc/letsencrypt:ro
 EOL
 
     if [ "$PANEL_AUTH_MODE" = "tinyauth" ]; then

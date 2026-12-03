@@ -324,6 +324,7 @@ services:
     volumes:
       - /dev/shm:/dev/shm:rw
       - /var/log/remnanode:/var/log/remnanode
+      - caddy_data:/var/lib/remnawave/caddy-data:ro
 
 networks:
   remnawave-network:
