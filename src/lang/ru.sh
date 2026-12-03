@@ -955,6 +955,7 @@ LANG[XCHK_NGINX_TEST_FAIL]="nginx не принял конфигурацию, и
 LANG[XCHK_APPLYING_WEBSERVER]="Применяю конфигурацию веб-сервера..."
 LANG[XCHK_WEB_APPLY_FAIL]="Не удалось применить конфигурацию веб-сервера, изменения откачены."
 LANG[XCHK_WRITING]="Пишу конфигурацию в /opt/xray-checker..."
+LANG[UPDATE_NODE_CERT_MOUNT]="В remnanode добавлено монтирование сертификатов только для чтения (авто-сертификат naive)."
 LANG[XCHK_PULLING]="Скачиваю образы (Docker Hub / ghcr.io)..."
 LANG[XCHK_PULL_FAIL]="Не удалось скачать образы. Чекер живёт на Docker Hub (kutovoys/xray-checker), проверьте доступ к реестру. Зеркало настраивается в /etc/docker/daemon.json."
 LANG[XCHK_STARTING]="Запускаю Xray Checker..."

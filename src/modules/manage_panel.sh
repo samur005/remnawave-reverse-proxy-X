@@ -340,8 +340,49 @@ stop_panel_node() {
     [ "$any" -eq 1 ] || { echo -e "${COLOR_RED}${LANG[DIR_NOT_FOUND]}${COLOR_RESET}"; exit 1; }
 }
 
+# Mounts for the remnanode service were added to the generated composes in
+# installer #9 (node-X "auto" certificate source for naive). Existing nodes
+# keep their old compose through updates, so the update adds the same
+# read-only mount to the remnanode service. Idempotent; the compose is
+# validated before it replaces the original (a backup is taken by the caller).
+# Returns 0 when the compose was changed, 1 when nothing had to change.
+ensure_node_cert_mount() {
+    local compose="$1" mount tmp
+    [ -f "$compose" ] || return 1
+    grep -qE '^  remnanode:[[:space:]]*$' "$compose" || return 1
+    if awk '/^  remnanode:[[:space:]]*$/{s=1;next} s&&/^  [A-Za-z0-9_.-]+:/{s=0} s&&/(\/var\/lib\/remnawave\/(caddy-data|certs)|:\/etc\/letsencrypt)/{f=1} END{exit !f}' "$compose"; then
+        return 1
+    fi
+    if grep -qE '^  caddy_data:' "$compose"; then
+        mount="caddy_data:/var/lib/remnawave/caddy-data:ro"
+    elif [ -d /etc/letsencrypt/live ]; then
+        mount="/etc/letsencrypt:/etc/letsencrypt:ro"
+    else
+        return 1
+    fi
+    tmp="${compose}.xnew"
+    awk -v mount="$mount" '
+        /^  remnanode:[[:space:]]*$/ { s=1; print; next }
+        s && /^  [A-Za-z0-9_.-]+:/ { s=0 }
+        { print }
+        s && match($0, /^[[:space:]]+- \/var\/log\/remnanode:\/var\/log\/remnanode[[:space:]]*$/) {
+            ind=$0; sub(/- .*/, "", ind); print ind "- " mount
+        }
+    ' "$compose" > "$tmp" || { rm -f "$tmp"; return 1; }
+    if cmp -s "$compose" "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! (cd "$(dirname "$compose")" && docker compose -f "$tmp" config -q >/dev/null 2>&1); then
+        rm -f "$tmp"
+        return 1
+    fi
+    chmod --reference="$compose" "$tmp" 2>/dev/null || true
+    mv -f "$tmp" "$compose"
+}
+
 update_panel_node() {
-    local dir any=0
+    local dir any=0 compose_changed
     while IFS= read -r dir; do
         [ -n "$dir" ] || continue
         any=1
@@ -367,6 +408,18 @@ update_panel_node() {
         if [ -f "$dir/docker-compose.yml" ]; then
             printf "${COLOR_YELLOW}${LANG[UPDATE_REWRITING]}${COLOR_RESET}\n" "$REMN_EDITION"
             rewrite_compose_images "$dir/docker-compose.yml"
+        fi
+
+        # Remnawave X nodes: certificate mount for the naive "auto" source and
+        # the default sidecar ports. Only for a compose that has a remnanode.
+        compose_changed=0
+        if [ "$REMN_EDITION" = "custom" ] && [ -f "$dir/docker-compose.yml" ] \
+            && grep -qE '^  remnanode:[[:space:]]*$' "$dir/docker-compose.yml"; then
+            if ensure_node_cert_mount "$dir/docker-compose.yml"; then
+                compose_changed=1
+                echo -e "${COLOR_GREEN}${LANG[UPDATE_NODE_CERT_MOUNT]}${COLOR_RESET}"
+            fi
+            command -v open_x_sidecar_ports >/dev/null 2>&1 && open_x_sidecar_ports
         fi
 
         images_before=$(docker compose config --images | sort -u)
@@ -404,7 +457,7 @@ update_panel_node() {
             fi
         fi
 
-        if [ "$before" != "$after" ] || echo "$pull_output" | grep -q "Pull complete"; then
+        if [ "$before" != "$after" ] || [ "$compose_changed" = "1" ] || echo "$pull_output" | grep -q "Pull complete"; then
             echo -e ""
             echo -e "${COLOR_YELLOW}${LANG[IMAGES_DETECTED]} ($dir)${COLOR_RESET}"
             # A failed `up` here leaves the whole panel DOWN behind a green
