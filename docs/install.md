@@ -1,6 +1,6 @@
 # Установка Remnawave X
 
-Практическая инструкция к установщику [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) (ветка `main`, версия скрипта `3.8.4-x.6`). Это форк установщика eGames: он умеет поставить как официальный Remnawave, так и редакцию **Remnawave X** с qWDTT.
+Практическая инструкция к установщику [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) (ветка `main`, версия скрипта `3.8.4-x.7`). Это форк установщика eGames: он умеет поставить как официальный Remnawave, так и редакцию **Remnawave X** с qWDTT.
 
 English version: [install.en.md](./install.en.md).
 
