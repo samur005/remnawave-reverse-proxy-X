@@ -955,6 +955,7 @@ LANG[XCHK_NGINX_TEST_FAIL]="nginx rejected the configuration — changes rolled 
 LANG[XCHK_APPLYING_WEBSERVER]="Applying the web server configuration..."
 LANG[XCHK_WEB_APPLY_FAIL]="Failed to apply the web server configuration — changes rolled back."
 LANG[XCHK_WRITING]="Writing the configuration to /opt/xray-checker..."
+LANG[UPDATE_NODE_CERT_MOUNT]="Added the read-only certificate mount to remnanode (naive auto certificate)."
 LANG[XCHK_PULLING]="Pulling images (Docker Hub / ghcr.io)..."
 LANG[XCHK_PULL_FAIL]="Failed to pull images. The checker lives on Docker Hub (kutovoys/xray-checker) — check registry access. A mirror can be set in /etc/docker/daemon.json."
 LANG[XCHK_STARTING]="Starting Xray Checker..."
