@@ -1,5 +1,5 @@
 #!/bin/bash
-SCRIPT_VERSION="3.8.4-x.6"
+SCRIPT_VERSION="3.8.4-x.7"
 UPDATE_AVAILABLE=false
 DIR_REMNAWAVE="/usr/local/remnawave_reverse/"
 LANG_FILE="${DIR_REMNAWAVE}selected_language"
@@ -480,6 +480,19 @@ RWX_AWG_PORT=51820
 open_awg_client_ports() {
     command -v ufw >/dev/null 2>&1 || return 0
     ufw allow "${RWX_AWG_PORT}/udp" comment 'AmneziaWG (AWG)' >/dev/null 2>&1 || true
+    ufw reload >/dev/null 2>&1 || true
+}
+
+# Default ports of the sing-box / mita sidecars on a Remnawave X node:
+# AnyTLS 56010/tcp, mieru 56011 (tcp+udp), naive 56012 (tcp+udp). If an
+# inbound gets another port in the panel, open that port instead.
+open_x_sidecar_ports() {
+    command -v ufw >/dev/null 2>&1 || return 0
+    ufw allow 56010/tcp comment 'AnyTLS' >/dev/null 2>&1 || true
+    ufw allow 56011/tcp comment 'mieru tcp' >/dev/null 2>&1 || true
+    ufw allow 56011/udp comment 'mieru udp' >/dev/null 2>&1 || true
+    ufw allow 56012/tcp comment 'naive tcp' >/dev/null 2>&1 || true
+    ufw allow 56012/udp comment 'naive udp' >/dev/null 2>&1 || true
     ufw reload >/dev/null 2>&1 || true
 }
 
