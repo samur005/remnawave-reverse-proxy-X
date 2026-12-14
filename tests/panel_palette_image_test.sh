@@ -11,11 +11,20 @@ source "$ROOT/src/modules/edition.sh"
 RWX_PALETTE_ROOT="$tmp/ui"
 
 mkdir -p "$tmp/archive/assets"
-echo '<script src="/assets/index-DaNhiYN1.js"></script>' >"$tmp/archive/index.html"
-echo 'fixture' >"$tmp/archive/assets/index-DaNhiYN1.js"
+echo 'old index' >"$tmp/archive/index.html"
 tar -czf "$tmp/frontend.tar.gz" -C "$tmp/archive" .
+echo '<script src="/assets/index-DPx8X4RT.js"></script>' >"$tmp/archive/index.html"
+echo 'fixture' >"$tmp/archive/assets/index-DPx8X4RT.js"
+tar -czf "$tmp/menu.tar.gz" -C "$tmp/archive" .
 RWX_PALETTE_SHA256="$(sha256sum "$tmp/frontend.tar.gz" | cut -d' ' -f1)"
-curl() { cp "$tmp/frontend.tar.gz" "${!#}"; }
+RWX_MENU_SHA256="$(sha256sum "$tmp/menu.tar.gz" | cut -d' ' -f1)"
+curl() {
+    case "${@: -3:1}" in
+        "$RWX_PALETTE_ARCHIVE") cp "$tmp/frontend.tar.gz" "${!#}" ;;
+        "$RWX_MENU_ARCHIVE") cp "$tmp/menu.tar.gz" "${!#}" ;;
+        *) return 1 ;;
+    esac
+}
 docker() {
     case "$1" in
         create) [[ "$2" == "$RWX_PALETTE_BASE" ]] || return 1; echo fixture-container ;;
@@ -37,19 +46,19 @@ test -z "$RWX_PALETTE_MOUNT"
 test ! -e "$RWX_PALETTE_ROOT"
 
 save_remn_edition custom
-good_sha="$RWX_PALETTE_SHA256"
-RWX_PALETTE_SHA256="$(printf '%064d' 0)"
+good_sha="$RWX_MENU_SHA256"
+RWX_MENU_SHA256="$(printf '%064d' 0)"
 if prepare_remn_panel_assets 2>/dev/null; then
     echo 'A bad SHA-256 must block staging' >&2
     exit 1
 fi
 test -z "$RWX_PALETTE_MOUNT"
-test ! -e "$RWX_PALETTE_ROOT/$RWX_PALETTE_SHA256"
-RWX_PALETTE_SHA256="$good_sha"
+test ! -e "$RWX_PALETTE_ROOT/$RWX_MENU_SHA256"
+RWX_MENU_SHA256="$good_sha"
 prepare_remn_panel_assets
 test "$REMN_BACKEND_IMAGE" = "$RWX_PALETTE_BASE"
 grep -Fxq 'rm -v fixture-container' "$tmp/docker-cleanup.log"
-grep -Fq 'assets/index-DaNhiYN1.js' "$RWX_PALETTE_ROOT/$good_sha/index.html"
+grep -Fq 'assets/index-DPx8X4RT.js' "$RWX_PALETTE_ROOT/$good_sha/index.html"
 grep -Fxq legacy "$RWX_PALETTE_ROOT/$good_sha/assets/main.wasm"
 curl() { return 1; }
 prepare_remn_panel_assets # verified cache survives a second invocation during reinstall

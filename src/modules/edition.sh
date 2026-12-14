@@ -18,12 +18,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 RWX_PALETTE_BASE="ghcr.io/samur005/backend-x:3.4.11-x.35@sha256:25072c35fbaccac14a00861d466df29702e89cd0ec79632f752a2ceb43704f2d"
 RWX_PALETTE_ARCHIVE="https://raw.githubusercontent.com/samur005/frontend-X/c144af3b00e74e43c3ef7229a7763036e4f43fc6/palette-frontend.tar.gz"
 RWX_PALETTE_SHA256="aeea8bd5e6a56882a027d224c66e6159686303726ac5f13aca4a2489a706fed8"
+RWX_MENU_ARCHIVE="https://raw.githubusercontent.com/samur005/frontend-X/f53e4b622e3fd239caa14aafabdb00b1088c96cf/menu-overlay.tar.gz"
+RWX_MENU_SHA256="a3f5c1a38d9e5b815538ba4fbb7cd6a9d2ff4dd234eaa0c76d6b89020f633c8d"
+RWX_PALETTE_ENTRY="index-DPx8X4RT.js"
 RWX_PALETTE_ROOT="/opt/remnawave-x-ui"
 
 rwx_stage_palette() (
     local target="$1" work cid=""
     if [ -f "$target/.rwx-palette-ready" ] && [ -s "$target/index.html" ] &&
-        [ -s "$target/assets/index-DaNhiYN1.js" ]; then
+        [ -s "$target/assets/${RWX_PALETTE_ENTRY}" ]; then
         return 0
     fi
     mkdir -p "$RWX_PALETTE_ROOT" || return 1
@@ -33,15 +36,19 @@ rwx_stage_palette() (
         "$RWX_PALETTE_ARCHIVE" -o "$work/ui.tar.gz" || return 1
     printf '%s  %s\n' "$RWX_PALETTE_SHA256" "$work/ui.tar.gz" | sha256sum -c - >/dev/null || return 1
     mkdir "$work/frontend" || return 1
+    curl -fLsS ${CURL_IP_FLAGS:-} --retry 2 --connect-timeout 10 --max-time 120 \
+        "$RWX_MENU_ARCHIVE" -o "$work/menu.tar.gz" || return 1
+    printf '%s  %s\n' "$RWX_MENU_SHA256" "$work/menu.tar.gz" | sha256sum -c - >/dev/null || return 1
     # Copy the validator and static files from a never-started container.
     cid=$(docker create "$RWX_PALETTE_BASE") || return 1
     docker cp "$cid:/opt/app/frontend/." "$work/frontend/" || return 1
     tar -xzf "$work/ui.tar.gz" --no-same-owner -C "$work/frontend" || return 1
+    tar -xzf "$work/menu.tar.gz" --no-same-owner -C "$work/frontend" || return 1
     local asset
-    for asset in index-DaNhiYN1.js wasm_exec.js xray.schema.json xray.schema.cn.json singbox.schema.json mihomo.schema.json main.wasm; do
+    for asset in ${RWX_PALETTE_ENTRY} wasm_exec.js xray.schema.json xray.schema.cn.json singbox.schema.json mihomo.schema.json main.wasm; do
         [ -s "$work/frontend/assets/$asset" ] || return 1
     done
-    grep -Fq 'assets/index-DaNhiYN1.js' "$work/frontend/index.html" || return 1
+    grep -Fq "assets/$RWX_PALETTE_ENTRY" "$work/frontend/index.html" || return 1
     touch "$work/frontend/.rwx-palette-ready" || return 1
     mv -T -- "$work/frontend" "$target"
 )
@@ -49,7 +56,7 @@ rwx_stage_palette() (
 prepare_remn_panel_assets() {
     RWX_PALETTE_MOUNT=""
     [ "$REMN_EDITION" = "custom" ] || return 0
-    local target="$RWX_PALETTE_ROOT/$RWX_PALETTE_SHA256"
+    local target="$RWX_PALETTE_ROOT/$RWX_MENU_SHA256"
     if ! rwx_stage_palette "$target"; then
         printf '%s\n' "${LANG[PANEL_PALETTE_STAGE_FAILED]}" >&2
         return 1
