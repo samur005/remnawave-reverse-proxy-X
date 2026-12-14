@@ -1,5 +1,5 @@
 #!/bin/bash
-SCRIPT_VERSION="3.8.4-x.10"
+SCRIPT_VERSION="3.8.4-x.11"
 UPDATE_AVAILABLE=false
 DIR_REMNAWAVE="/usr/local/remnawave_reverse/"
 LANG_FILE="${DIR_REMNAWAVE}selected_language"
@@ -959,7 +959,7 @@ show_panel_upgrade_notice() {
 }
 
 show_menu() {
-    echo -e "${COLOR_GREEN}${LANG[MENU_TITLE]}${COLOR_RESET}"
+    echo -e "${COLOR_GREEN}${LANG[MENU_TITLE]} (fork by samur005)${COLOR_RESET}"
     if [[ "$UPDATE_AVAILABLE" == true ]]; then
 		echo -e "${COLOR_GRAY}$(printf "${LANG[VERSION_LABEL]}" "$SCRIPT_VERSION ${COLOR_RED}${LANG[AVAILABLE_UPDATE]}${COLOR_RESET}")${COLOR_RESET}"
     else
