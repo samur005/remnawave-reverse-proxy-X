@@ -1,0 +1,261 @@
+---
+title: External access to API
+description: 'How to expose the Remnawave X panel API through nginx or Caddy and pass the cookie gate, TinyAuth, or Caddy MFA from external clients.'
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+The Remnawave X panel can serve its API to external clients: bots, management panels, statistics tools. By default the script hides everything behind the cookie gate or a login page, so only what you open yourself goes outside: one `location` in nginx.conf, and from then on every request passes the same protection as the browser, plus the panel token (`Settings → API tokens`).
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Step 1. Public path
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The <code style="font-family:var(--sl-font-mono);font-size:.92em">/api/</code> route in nginx.conf or the Caddyfile: the API goes public, the panel token stays.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Step 2. Your login method
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        A cookie, the TinyAuth login page, or a Caddy key: whatever was chosen at panel installation.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Token everywhere
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        <code style="font-family:var(--sl-font-mono);font-size:.92em">Authorization: Bearer …</code> travels in every request regardless of the login method.
+      </div>
+    </div>
+  </div>
+</div>
+
+## Opening the API to the outside
+
+<Tabs>
+<TabItem label="Nginx">
+
+The block is the same for every install type ("panel only" and "panel + node").
+
+<Steps>
+
+1. Open the nginx configuration:
+
+    ```bash
+    nano /opt/remnawave/nginx.conf
+    ```
+
+2. In the server block with the panel domain (`server_name panel.example.com;`) add a `location`: it takes `/api/` out from under the cookie check and hands requests straight to the panel:
+
+    ```nginx title="nginx.conf"
+    location ^~ /api/ {
+        proxy_http_version 1.1;
+        proxy_pass http://remnawave;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+    ```
+
+3. Restart the web server so the configuration applies:
+
+    ```bash
+    cd /opt/remnawave && docker compose restart remnawave-nginx
+    ```
+
+4. Check that it answers from the outside (a request without a token must return an authorization error, not a timeout):
+
+    ```bash "panel.example.com"
+    curl -i https://panel.example.com/api/nodes
+    ```
+
+</Steps>
+
+</TabItem>
+<TabItem label="Caddy">
+
+Caddy comes in two flavors, and the API works differently in each.
+
+**MFA portal (caddy-with-auth).** Nothing to add: the `route /api/*` path is already open in the stock Caddyfile. The API is protected by its own token, panel login stays behind the portal, and programmatic clients use the `X-Api-Key` (see the "MFA portal" way below).
+
+**Cookie gate.** The API is closed together with the panel: a request without the cookie runs into an `abort`. To open it, add a separate route.
+
+<Steps>
+
+1. Open the Caddyfile:
+
+    ```bash
+    nano /opt/remnawave/Caddyfile
+    ```
+
+2. Inside the `https://{$PANEL_DOMAIN}` block add a route at the top, before the `@has_token_param` and `@unauthorized` matchers:
+
+    ```caddyfile title="Caddyfile"
+    route /api/* {
+        reverse_proxy {$BACKEND_URL} {
+            header_up X-Real-IP {remote}
+            header_up Host {host}
+        }
+    }
+    ```
+
+3. Restart Caddy:
+
+    ```bash
+    cd /opt/remnawave && docker compose restart remnawave-caddy
+    ```
+
+4. Check that it answers from the outside (a request without a token must return an authorization error, not a timeout):
+
+    ```bash "panel.example.com"
+    curl -i https://panel.example.com/api/nodes
+    ```
+
+</Steps>
+
+</TabItem>
+</Tabs>
+
+:::danger[Important]
+Remnawave X 3.x no longer has an `IS_DOCS_ENABLED` switch: the API docs live behind `/api/backend-tools`, which the panel gates with a cookie signed by `APP_SECRET`. If you do not want them reachable from outside, keep that path closed on your reverse proxy.
+:::
+
+## Passing the protection
+
+From here everything depends on how the panel is protected, chosen at installation. The panel token (`Authorization: Bearer …`) travels in every request on top of any of the options below.
+
+<Tabs>
+<TabItem label="Cookie gate">
+
+### Getting the cookie
+
+The script generates a random `NAME=VALUE` pair. Open `nginx.conf` and find the `map $http_cookie $auth_cookie` line; your data is the value after `~*`:
+
+```nginx
+map $http_cookie $auth_cookie {
+    default 0;
+    "~*zIdejKtN=MWbLrRzx" 1;
+}
+```
+
+Here the cookie is `zIdejKtN=MWbLrRzx`.
+
+### Sending the cookie in a header
+
+Using the HTTP client `httpx` and the `COOKIES` entry in your project's `.env` as an example:
+
+```json title=".env"
+COOKIES={"zIdejKtN":"MWbLrRzx"}
+```
+
+```python
+token = os.getenv("API_TOKEN", "")
+base_url = os.getenv("REMNAWAVE_BASE_URL", "")
+cookies = json.loads(os.getenv("COOKIES", "{}"))
+
+async def get_all_nodes():
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token
+    }
+
+    async with httpx.AsyncClient(cookies=cookies) as async_client:
+        response = await async_client.get(f"{base_url}/api/nodes", headers=headers)
+
+    return response.json()
+```
+
+A quick curl check:
+
+```bash "panel.example.com"
+curl -b "zIdejKtN=MWbLrRzx" -H "Authorization: Bearer <token>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+<TabItem label="Login page (TinyAuth, Nginx)">
+
+Login-page credentials go in the separate `X-Api-Key` header, while `Authorization` with your panel token passes through to the API untouched; both headers travel in the same request.
+
+`X-Api-Key` carries the TinyAuth credentials as `Basic base64(username:password)`. Build the pair with:
+
+```bash
+printf '%s' 'username:password' | base64
+# dXNlcm5hbWU6cGFzc3dvcmQ=
+```
+
+:::caution[Common mistake]
+Write exactly `printf '%s' 'username:password'`, with the format as the first argument. Without it, `printf 'username:password'` treats the string as a format: any `%` in the password becomes a format specifier and the resulting base64 is garbage.
+:::
+
+Resulting request headers:
+
+```json
+{
+    "Authorization": "Bearer <panel token>",
+    "X-Api-Key": "Basic dXNlcm5hbWU6cGFzc3dvcmQ="
+}
+```
+
+A quick curl check:
+
+```bash "panel.example.com"
+curl -H "X-Api-Key: Basic dXNlcm5hbWU6cGFzc3dvcmQ=" -H "Authorization: Bearer <token>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+<TabItem label="MFA portal (Caddy)">
+
+The key is issued by the portal itself at `https://<panel domain>/r/settings/apikeys` (the "API Keys" link). Send it as is, without the Basic wrapper:
+
+```json
+{
+    "Authorization": "Bearer <panel token>",
+    "X-Api-Key": "<portal-issued key>"
+}
+```
+
+A quick curl check:
+
+```bash "panel.example.com"
+curl -H "X-Api-Key: <portal-issued key>" -H "Authorization: Bearer <token>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+</Tabs>
+
+## Standalone subscription page
+
+The "subscription page only" install asks how the panel is protected and fills everything in for you: with TinyAuth you just enter the login page username and password, the installer assembles the base64 pair itself.
+
+| Panel protection | What the installer asks | Variable in the sub page compose |
+|---|---|---|
+| Cookie gate | the `NAME=VALUE` cookie | `EGAMES_COOKIE=NAME=VALUE` |
+| Login page (TinyAuth) | username and password | `CADDY_AUTH_API_TOKEN=Basic base64(...)` |
+| Caddy with MFA | the login page API key | `CADDY_AUTH_API_TOKEN=<key>` |
+
+:::note[Important]
+Whatever goes into `X-Api-Key` is panel access: when the portal password changes or the panel is reinstalled, remember to update it everywhere it is used, including the subscription page compose.
+:::

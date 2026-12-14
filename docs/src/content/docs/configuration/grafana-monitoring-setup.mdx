@@ -1,0 +1,983 @@
+---
+title: Monitoring with Grafana and Victoria Metrics
+description: How to set up monitoring with Grafana and Victoria Metrics
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import { LinkButton } from '@astrojs/starlight/components';
+import GrafanaDiagram from '../../../components/GrafanaDiagram.astro';
+
+Deployment of an intelligent monitoring stack, including Grafana for creating dynamic dashboards, Victoria Metrics for storing and processing metrics, Node Exporter for monitoring servers, cAdvisor for analyzing containers, Xray Checker for controlling network connections, and Netbird for building a secure network architecture. This solution provides maximum transparency, performance, and security for your infrastructure.
+
+The guide and the dashboards come from two authors:
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        The monitoring guide
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        A step-by-step guide and the awesome-docs dashboard collection: from the compose file to importing into Grafana.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Author</span><span style="opacity:.92">pluralplay</span>
+          <span style="opacity:.55;white-space:nowrap">Storage</span><span style="opacity:.92">the awesome-docs repository</span>
+          <span style="opacity:.55;white-space:nowrap">Panel dashboard</span><span style="opacity:.92">by kastov</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(0,229,160,.95), rgba(0,229,160,.12) 55%, rgba(0,229,160,.55));box-shadow:0 0 14px rgba(0,229,160,.3);flex:none;display:inline-block">
+          <img src="https://github.com/pluralplay.png" alt="pluralplay" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/pluralplay" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">pluralplay</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@pluralplay</span>
+          </div>
+          <a href="https://github.com/pluralplay/awesome-docs" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(0,229,160,.35);background:rgba(0,229,160,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(0,229,160,.16);flex:none">↗</span>
+            awesome-docs
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.16), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        System dashboards
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Five dashboards for watching the servers (Node, Network, Memory, Filesystem, CPU) and co-authorship in the guide.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Author</span><span style="opacity:.92">kutovoys</span>
+          <span style="opacity:.55;white-space:nowrap">Dashboards</span><span style="opacity:.92">five ready templates</span>
+          <span style="opacity:.55;white-space:nowrap">Data source</span><span style="opacity:.92">Victoria Metrics</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(88,166,255,.95), rgba(88,166,255,.12) 55%, rgba(88,166,255,.55));box-shadow:0 0 14px rgba(88,166,255,.3);flex:none;display:inline-block">
+          <img src="https://github.com/kutovoys.png" alt="kutovoys" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/kutovoys" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">kutovoys</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@kutovoys</span>
+          </div>
+          <a href="https://github.com/pluralplay/awesome-docs/tree/main/grafana" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(88,166,255,.35);background:rgba(88,166,255,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(88,166,255,.16);flex:none">↗</span>
+            awesome-docs · grafana
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+:::danger[Important]
+This guide describes the installation of services on a separate monitoring VPS server. The steps are described for a root user.
+:::
+
+- Grafana - an instrument that transforms various forms of metrics received from Victoria Metrics into visual forms for analytical and system monitoring.
+
+- Victoria Metrics (VMetrics) - is directly a system for collecting and storing metrics from all machines received from the agent, vmagent - a carrier of these metrics to vmetrics.
+
+- Node Exporter - an instrument for collecting metrics. It collects information about various resources of the node, such as processor load, memory usage, disk input-output, network statistics, and others.
+
+- cAdvisor - also an instrument for collecting metrics. It collects information about the performance of Docker containers.
+
+- Xray-Checker - checks the state of your hosts and sends metrics to Victoria Metrics.
+
+## Scheme of work
+
+<GrafanaDiagram lang="en" />
+
+## Configuration of your server with Grafana and Victoria Metrics
+
+:::danger[Important]
+Issuing certificates for your domain is not considered in this article. Certificates for the domain must be placed in `/opt/monitoring/nginx`, or passed as a volume where the certificates are located, for example in `/etc/letsencrypt/live/yourdomain.com`.
+:::
+
+:::note
+Don't forget to add a DNS record pointing to this server for the domain, for example `grafana.yourdomain.com` which will be used in `GF_SERVER_DOMAIN` and `GF_SERVER_ROOT_URL`.
+:::
+
+:::note
+Don't forget to add this server to the NetBird network, as this is how it is done, you can look [here](../netbird).
+:::
+
+<Steps>
+
+1. Docker installation:
+
+    ```bash
+    curl -fsSL https://get.docker.com | sh
+    ```
+
+2. Create directories and `docker-compose.yml`:
+
+    ```bash
+    mkdir -p /opt/monitoring/{cadvisor,nodeexporter,nginx,vmagent/conf.d} && cd /opt/monitoring && nano docker-compose.yml
+    ```
+
+</Steps>
+
+The web server configuration is your choice; paste your variant into `docker-compose.yml`:
+
+<Tabs>
+<TabItem label="Nginx">
+
+```yaml title="docker-compose.yml" "IP:" "yourdomain.com" "subscription_link"
+    services:
+      vmsingle:
+        image: victoriametrics/victoria-metrics:v1.153.0
+        container_name: vmsingle
+        hostname: vmsingle
+        restart: unless-stopped
+        volumes:
+          - ./victoria-metrics-data:/victoria-metrics-data
+        command:
+          - '--storageDataPath=/victoria-metrics-data'
+        networks:
+          - grafana-network
+        ports:
+          - IP:8428:8428 # Here we specify the NetBird address (in this case the Grafana server)
+
+      grafana:
+        image: grafana/grafana:13.2.3
+        container_name: grafana
+        hostname: grafana
+        restart: unless-stopped
+        volumes:
+          - grafana-data:/var/lib/grafana
+          - ./grafana/provisioning:/etc/grafana/provisioning
+        environment:
+          - GF_SERVER_DOMAIN=yourdomain.com # The main domain before Grafana, don't forget to add a DNS record for it (if you mounted a subdomain, you need to write the target domain here)
+          - GF_SERVER_ROOT_URL=https://grafana.yourdomain.com/grafana # Full path to Grafana
+          - GF_SERVER_SERVE_FROM_SUB_PATH=true
+          - GF_SERVER_HTTP_PORT=3000
+          - GF_SERVER_PROTOCOL=http
+          - GF_SECURITY_ADMIN_USER=admin
+          - GF_SECURITY_ADMIN_PASSWORD=admin
+          - GF_ANALYTICS_REPORTING_ENABLED=false
+        networks:
+          - grafana-network
+
+      xray-checker:
+        image: kutovoys/xray-checker:v1.3.1
+        container_name: xray-checker
+        hostname: xraychecker
+        restart: unless-stopped
+        environment:
+          - "SUBSCRIPTION_URL=https://subscription_link" # Here we specify the subscription link for XrayChecker
+          - "PROXY_STATUS_CHECK_URL=http://google.com/generate_204"
+          - "PROXY_CHECK_INTERVAL=60"
+        ports:
+          - 127.0.0.1:2112:2112
+        networks:
+          - grafana-network
+
+      grafana-nginx:
+        image: nginx:1.30.5
+        container_name: grafana-nginx
+        volumes:
+            - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+            - /etc/letsencrypt/live/yourdomain.com/fullchain.pem:/etc/nginx/ssl/yourdomain.com/fullchain.pem:ro
+            - /etc/letsencrypt/live/yourdomain.com/privkey.pem:/etc/nginx/ssl/yourdomain.com/privkey.pem:ro
+        restart: unless-stopped
+        ports:
+          - 443:443
+        networks:
+          - grafana-network
+
+    volumes:
+      grafana-data:
+
+    networks:
+      grafana-network:
+        name: grafana-network
+        driver: bridge
+        external: false
+    ```
+
+Create `nginx.conf`:
+
+```bash
+nano /opt/monitoring/nginx/nginx.conf
+```
+
+Insert the following content:
+
+```nginx title="nginx.conf" "yourdomain.com"
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ecdh_curve X25519:prime256v1:secp384r1;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384:DHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers on;
+    ssl_session_timeout 1d;
+    ssl_session_cache shared:MozSSL:10m;
+    ssl_session_tickets off;
+    
+    server {
+        listen 443 ssl;
+        http2 on;
+        server_name grafana.yourdomain.com; # Write the domain, or subdomain for external access to grafana
+
+        ssl_certificate "/etc/nginx/ssl/yourdomain.com/fullchain.pem"; # Path to the certificate
+        ssl_certificate_key "/etc/nginx/ssl/yourdomain.com/privkey.pem"; # Path to the private key
+        ssl_trusted_certificate "/etc/nginx/ssl/yourdomain.com/fullchain.pem"; # Path to the certificate
+
+        location /grafana {
+            proxy_pass http://grafana:3000;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+    ```
+
+</TabItem>
+<TabItem label="Caddy">
+
+Instead of `grafana-nginx` we use a Caddy container: it obtains the domain certificate on its own, and port 80 must be free.
+
+```yaml title="docker-compose.yml" "IP:" "yourdomain.com" "subscription_link"
+services:
+  vmsingle:
+    image: victoriametrics/victoria-metrics:v1.153.0
+    container_name: vmsingle
+    hostname: vmsingle
+    restart: unless-stopped
+    volumes:
+      - ./victoria-metrics-data:/victoria-metrics-data
+    command:
+      - '--storageDataPath=/victoria-metrics-data'
+    networks:
+      - grafana-network
+    ports:
+      - IP:8428:8428 # Here we specify the NetBird address (in this case the Grafana server)
+
+  grafana:
+    image: grafana/grafana:13.2.3
+    container_name: grafana
+    hostname: grafana
+    restart: unless-stopped
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    environment:
+      - GF_SERVER_DOMAIN=yourdomain.com
+      - GF_SERVER_ROOT_URL=https://grafana.yourdomain.com/grafana
+      - GF_SERVER_SERVE_FROM_SUB_PATH=true
+      - GF_SERVER_HTTP_PORT=3000
+      - GF_SERVER_PROTOCOL=http
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_ANALYTICS_REPORTING_ENABLED=false
+    networks:
+      - grafana-network
+
+  xray-checker:
+    image: kutovoys/xray-checker:v1.3.1
+    container_name: xray-checker
+    hostname: xraychecker
+    restart: unless-stopped
+    environment:
+      - "SUBSCRIPTION_URL=https://subscription_link"
+      - "PROXY_STATUS_CHECK_URL=http://google.com/generate_204"
+      - "PROXY_CHECK_INTERVAL=60"
+    ports:
+      - 127.0.0.1:2112:2112
+    networks:
+      - grafana-network
+
+  grafana-caddy:
+    image: caddy:2.11.6
+    container_name: grafana-caddy
+    restart: unless-stopped
+    ports:
+      - 80:80
+      - 443:443
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    networks:
+      - grafana-network
+
+volumes:
+  grafana-data:
+  caddy_data:
+
+networks:
+  grafana-network:
+    name: grafana-network
+    driver: bridge
+    external: false
+```
+
+Create the `Caddyfile` next to the compose:
+
+```bash
+nano /opt/monitoring/Caddyfile
+```
+
+```caddyfile title="Caddyfile" "yourdomain.com"
+grafana.yourdomain.com {
+    reverse_proxy /grafana* grafana:3000
+}
+```
+
+</TabItem>
+</Tabs>
+
+Run docker-compose:
+
+```bash
+docker compose up -d && docker compose logs -f -t
+```
+
+## Installation and configuration of the Grafana server
+
+<Steps>
+
+1. Installation of cadvisor, node_exporter, vmagent:
+
+    ```bash
+    cd /opt/monitoring/cadvisor && wget https://github.com/google/cadvisor/releases/download/v0.60.6/cadvisor-v0.60.6-linux-amd64 && mv cadvisor-v0.60.6-linux-amd64 cadvisor && chmod +x cadvisor && cd /opt/monitoring/nodeexporter && wget https://github.com/prometheus/node_exporter/releases/download/v1.12.1/node_exporter-1.12.1.linux-amd64.tar.gz && tar -xvf node_exporter-1.12.1.linux-amd64.tar.gz && cd node_exporter-1.12.1.linux-amd64 && mv node_exporter /opt/monitoring/nodeexporter && cd .. && chmod +x node_exporter && rm -f node_exporter-1.12.1.linux-amd64.tar.gz && rm -r node_exporter-1.12.1.linux-amd64 && cd /opt/monitoring/vmagent && wget https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.153.0/vmutils-linux-amd64-v1.153.0.tar.gz && tar -xvf vmutils-linux-amd64-v1.153.0.tar.gz && mv vmagent-prod vmagent && find . ! -name 'vmagent' -type f -delete && chmod +x vmagent && cd
+    ```
+
+2. Create vmagent configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/scrape.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="scrape.yml"
+    scrape_config_files:
+      - "/opt/monitoring/vmagent/conf.d/*.yml"
+
+    global:
+      scrape_interval: 15s
+    ```
+
+3. Create cadvisor configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/cadvisor.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="cadvisor.yml" "your_instance_name(server Grafana)"
+    - job_name: integrations/cAdvisor
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9101']
+          labels:
+            instance: "your_instance_name(server Grafana)"
+    ```
+
+4. Create node_exporter configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/nodeexporter.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="nodeexporter.yml" "your_instance_name(server Grafana)"
+    - job_name: integrations/node_exporter
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9100']
+          labels:
+            instance: "your_instance_name(server Grafana)"
+    ```
+
+5. Create xray checker configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/xraychecker.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="xraychecker.yml" "your_instance_name(server Grafana)"
+    - job_name: xray_checker
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['127.0.0.1:2112']
+          labels:
+            instance: "your_instance_name(server Grafana)"
+    ```
+
+6. Create cadvisor service file:
+
+    ```bash
+    nano /etc/systemd/system/cadvisor.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="cadvisor.service"
+    [Unit]
+    Description=cAdvisor
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/cadvisor/cadvisor \
+					-listen_ip=127.0.0.1 \
+					-logtostderr \
+					-port=9101 \
+					-docker_only=true
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+7. Create node_exporter service file:
+
+    ```bash
+    nano /etc/systemd/system/nodeexporter.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="nodeexporter.service"
+    [Unit]
+    Description=Node Exporter
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/nodeexporter/node_exporter --web.listen-address=127.0.0.1:9100
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+8. Create vmagent service file:
+
+    ```bash
+    nano /etc/systemd/system/vmagent.service
+    ```
+    :::note[Attention]
+    In the line -remoteWrite.url=http://IP:8428/api/v1/write you need to replace with the address of Netbird (in this case the Grafana server)
+    :::
+    
+    Insert the following content:
+
+    ```ini title="vmagent.service" "IP"
+    [Unit]
+    Description=VictoriaMetrics Agent
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/vmagent/vmagent \
+          -httpListenAddr=127.0.0.1:8429 \
+          -promscrape.config=/opt/monitoring/vmagent/scrape.yml \
+          -promscrape.configCheckInterval=60s \
+          -remoteWrite.url=http://IP:8428/api/v1/write
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+9. Start services and add them to autostart:
+
+    ```bash
+    systemctl daemon-reload && systemctl enable cadvisor nodeexporter vmagent && systemctl start cadvisor nodeexporter vmagent
+    ```
+
+10. Check service status:
+
+    ```bash
+    systemctl status cadvisor
+    systemctl status nodeexporter
+    systemctl status vmagent
+    ```
+
+</Steps>
+
+## Installation and configuration of the server with the Remnawave X panel
+
+<Steps>
+1. Create directories and install cadvisor, node_exporter, vmagent:
+
+    ```bash
+    mkdir -p /opt/monitoring/{cadvisor,nodeexporter,vmagent/conf.d} && cd /opt/monitoring/cadvisor && wget https://github.com/google/cadvisor/releases/download/v0.60.6/cadvisor-v0.60.6-linux-amd64 && mv cadvisor-v0.60.6-linux-amd64 cadvisor && chmod +x cadvisor && cd /opt/monitoring/nodeexporter && wget https://github.com/prometheus/node_exporter/releases/download/v1.12.1/node_exporter-1.12.1.linux-amd64.tar.gz && tar -xvf node_exporter-1.12.1.linux-amd64.tar.gz && cd node_exporter-1.12.1.linux-amd64 && mv node_exporter /opt/monitoring/nodeexporter && cd .. && chmod +x node_exporter && rm -f node_exporter-1.12.1.linux-amd64.tar.gz && rm -r node_exporter-1.12.1.linux-amd64 && cd /opt/monitoring/vmagent && wget https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.153.0/vmutils-linux-amd64-v1.153.0.tar.gz && tar -xvf vmutils-linux-amd64-v1.153.0.tar.gz && mv vmagent-prod vmagent && find . ! -name 'vmagent' -type f -delete && chmod +x vmagent && cd
+    ```
+
+2. Create vmagent configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/scrape.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="scrape.yml"
+    scrape_config_files:
+      - "/opt/monitoring/vmagent/conf.d/*.yml"
+
+    global:
+      scrape_interval: 15s
+    ```
+
+3. Create cadvisor configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/cadvisor.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="cadvisor.yml" "your_instance_name(server Remnawave X panel)"
+    - job_name: integrations/cAdvisor
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9101']
+          labels:
+            instance: "your_instance_name(server Remnawave X panel)"
+    ```
+
+4. Create node_exporter configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/nodeexporter.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="nodeexporter.yml" "your_instance_name(server Remnawave X panel)"
+    - job_name: integrations/node_exporter
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9100']
+          labels:
+            instance: "your_instance_name(server Remnawave X panel)"
+    ```
+5. Create remnawave panel configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/remnawave.yml
+    ```
+
+    Insert the following content:
+
+    :::danger[Important]
+    Replace username and password with your data, which are located at `/opt/remnawave/.env` (section `### PROMETHEUS ###`)
+    ::: 
+
+    Example
+    ```bash title=".env" "gjlToiPH" "VsCNutHF"
+
+    ### PROMETHEUS ###
+    ### Metrics are available at /api/metrics
+    METRICS_USER=gjlToiPH
+    METRICS_PASS=VsCNutHF
+    ```
+
+    ```yaml title="remnawave.yml" "your_instance_name(server Remnawave X panel)" "xxxxxxx"
+    - job_name: remnawave
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['127.0.0.1:3001']
+          labels:
+            instance: "your_instance_name(server Remnawave X panel)"
+      basic_auth:
+        username: "xxxxxxx"
+        password: "xxxxxxx"
+    ```
+
+6. Forward the metrics port in `docker-compose.yml`:
+
+    ```bash
+    nano /opt/remnawave/docker-compose.yml
+    ```
+
+    Find the following content and add:
+
+    ```yaml title="docker-compose.yml" "127.0.0.1:3001:3001"
+    remnawave:
+      image: remnawave/backend:latest
+      container_name: remnawave
+      hostname: remnawave
+      restart: always
+      env_file:
+        - .env
+      ports:
+        - '127.0.0.1:3000:3000'
+        - '127.0.0.1:3001:3001' # Metrics port
+      networks:
+        - remnawave-network
+      depends_on:
+        remnawave-db:
+          condition: service_healthy
+        remnawave-redis:
+          condition: service_healthy
+      logging:
+        driver: 'json-file'
+        options:
+          max-size: '30m'
+          max-file: '5'
+    ```
+
+7. Restart docker-compose:
+
+    ```bash
+    cd /opt/remnawave && docker compose down && docker compose up -d && docker compose logs -f -t
+    ```
+
+8. Create cadvisor service file:
+
+    ```bash
+    nano /etc/systemd/system/cadvisor.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="cadvisor.service"
+    [Unit]
+    Description=cAdvisor
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/cadvisor/cadvisor \
+					-listen_ip=127.0.0.1 \
+					-logtostderr \
+					-port=9101 \
+					-docker_only=true
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+9. Create node_exporter service file:
+
+    ```bash
+    nano /etc/systemd/system/nodeexporter.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="nodeexporter.service"
+    [Unit]
+    Description=Node Exporter
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/nodeexporter/node_exporter --web.listen-address=127.0.0.1:9100
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+10. Create vmagent service file:
+
+    ```bash
+    nano /etc/systemd/system/vmagent.service
+    ```
+    :::note[Attention]
+    In the line -remoteWrite.url=http://IP:8428/api/v1/write you need to replace with the address of Netbird (in this case the Grafana server)
+    :::
+    
+    Insert the following content:
+
+    ```ini title="vmagent.service" "IP"
+    [Unit]
+    Description=VictoriaMetrics Agent
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/vmagent/vmagent \
+          -httpListenAddr=127.0.0.1:8429 \
+          -promscrape.config=/opt/monitoring/vmagent/scrape.yml \
+          -promscrape.configCheckInterval=60s \
+          -remoteWrite.url=http://IP:8428/api/v1/write
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+11. Start services and add them to autostart:
+
+    ```bash
+    systemctl daemon-reload && systemctl enable cadvisor nodeexporter vmagent && systemctl start cadvisor nodeexporter vmagent
+    ```
+
+12. Check service status:
+
+    ```bash
+    systemctl status cadvisor
+    systemctl status nodeexporter
+    systemctl status vmagent
+    ```
+
+</Steps>
+
+## Installation and configuration of the server with the Remnawave X node
+
+<Steps>
+
+1. Create directories and install cadvisor, node_exporter, vmagent:
+
+    ```bash
+    mkdir -p /opt/monitoring/{cadvisor,nodeexporter,vmagent/conf.d} && cd /opt/monitoring/cadvisor && wget https://github.com/google/cadvisor/releases/download/v0.60.6/cadvisor-v0.60.6-linux-amd64 && mv cadvisor-v0.60.6-linux-amd64 cadvisor && chmod +x cadvisor && cd /opt/monitoring/nodeexporter && wget https://github.com/prometheus/node_exporter/releases/download/v1.12.1/node_exporter-1.12.1.linux-amd64.tar.gz && tar -xvf node_exporter-1.12.1.linux-amd64.tar.gz && cd node_exporter-1.12.1.linux-amd64 && mv node_exporter /opt/monitoring/nodeexporter && cd .. && chmod +x node_exporter && rm -f node_exporter-1.12.1.linux-amd64.tar.gz && rm -r node_exporter-1.12.1.linux-amd64 && cd /opt/monitoring/vmagent && wget https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.153.0/vmutils-linux-amd64-v1.153.0.tar.gz && tar -xvf vmutils-linux-amd64-v1.153.0.tar.gz && mv vmagent-prod vmagent && find . ! -name 'vmagent' -type f -delete && chmod +x vmagent && cd
+    ```
+
+2. Create vmagent configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/scrape.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="scrape.yml"
+    scrape_config_files:
+      - "/opt/monitoring/vmagent/conf.d/*.yml"
+
+    global:
+      scrape_interval: 15s
+    ```
+
+3. Create cadvisor configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/cadvisor.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="cadvisor.yml" "your_instance_name(server Remnawave X node)"
+    - job_name: integrations/cAdvisor
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9101']
+          labels:
+            instance: "your_instance_name(server Remnawave X node)"
+    ```
+
+4. Create node_exporter configuration file:
+
+    ```bash
+    nano /opt/monitoring/vmagent/conf.d/nodeexporter.yml
+    ```
+
+    Insert the following content:
+
+    ```yaml title="nodeexporter.yml" "your_instance_name(server Remnawave X node)"
+    - job_name: integrations/node_exporter
+      scrape_interval: 15s
+      static_configs:
+        - targets: ['localhost:9100']
+          labels:
+            instance: "your_instance_name(server Remnawave X node)"
+    ```
+
+5. Create cadvisor service file:
+
+    ```bash
+    nano /etc/systemd/system/cadvisor.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="cadvisor.service"
+    [Unit]
+    Description=cAdvisor
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/cadvisor/cadvisor \
+					-listen_ip=127.0.0.1 \
+					-logtostderr \
+					-port=9101 \
+					-docker_only=true
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+6. Create node_exporter service file:
+
+    ```bash
+    nano /etc/systemd/system/nodeexporter.service
+    ```
+
+    Insert the following content:
+
+    ```ini title="nodeexporter.service"
+    [Unit]
+    Description=Node Exporter
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/nodeexporter/node_exporter --web.listen-address=127.0.0.1:9100
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+7. Create vmagent service file:
+
+    ```bash
+    nano /etc/systemd/system/vmagent.service
+    ```
+    :::note[Attention]
+    In the line -remoteWrite.url=http://IP:8428/api/v1/write you need to replace with the address of Netbird (in this case the Grafana server)
+    :::
+    
+    Insert the following content:
+
+    ```ini title="vmagent.service" "IP"
+    [Unit]
+    Description=VictoriaMetrics Agent
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    User=root
+    Group=root
+    Type=simple
+    ExecStart=/opt/monitoring/vmagent/vmagent \
+          -httpListenAddr=127.0.0.1:8429 \
+          -promscrape.config=/opt/monitoring/vmagent/scrape.yml \
+          -promscrape.configCheckInterval=60s \
+          -remoteWrite.url=http://IP:8428/api/v1/write
+    Restart=always
+    RestartSec=5
+
+    [Install]
+    WantedBy=multi-user.target
+    ```
+
+8. Start services and add them to autostart:
+
+    ```bash
+    systemctl daemon-reload && systemctl enable cadvisor nodeexporter vmagent && systemctl start cadvisor nodeexporter vmagent
+    ```
+
+9. Check service status:
+
+    ```bash
+    systemctl status cadvisor
+    systemctl status nodeexporter
+    systemctl status vmagent
+    ```
+
+</Steps>
+
+## Configure Grafana Dashboards
+
+<Steps>
+
+1. Go to Grafana by the address you specified in `nginx.conf`
+
+    ```bash title="Grafana URL Example"
+    https://grafana.yourdomain.com/grafana
+    ```
+
+2. We meet the authorization page, enter `admin` and `admin`, then change the password
+
+3. We get to the main menu of Grafana
+
+    ![Grafana main menu](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/grafana/grafana_main_menu.png)
+
+4. Go to the **Connections** --> **Data Sources** section
+
+5. Click the **Add data source** button and select **prometheus**
+
+6. In the Connection section, in the `URL` field, enter `http://vmsingle:8428`
+
+    ![Grafana data source](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/grafana/grafana_connection.png)
+
+7. Click the **Save & Test** button at the bottom of the page and check that the connection is established
+
+</Steps>
+
+## Adding new Dashboard
+
+List of Dashboard:
+
+- [Remnawave X Dashboard](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/remnawave-dashboard.json) by [kastov](https://github.com/kastov)
+- [cAdvisor Dashboard](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/cadvisor.json) by [grafana official](https://github.com/grafana)
+- [Node Overview](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/node-overview.json) by [Kutovoys](https://github.com/Kutovoys)
+- [Network System](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/network.json) by [Kutovoys](https://github.com/Kutovoys)
+- [Memory System](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/memory.json) by [Kutovoys](https://github.com/Kutovoys)
+- [Filesystem Disks](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/filesystem-disks.json) by [Kutovoys](https://github.com/Kutovoys)
+- [CPU System](https://raw.githubusercontent.com/pluralplay/awesome-docs/main/grafana/dashboards/cpu-system.json) by [Kutovoys](https://github.com/Kutovoys)
+
+<Steps>
+
+1. Go to the **Dashboards** section
+
+2. Click the **New** button on the right and select **Import**
+
+3. Load our Dashboard
+
+4. Where victoriametrics select our prometheus
+
+    ![Grafana Dashboard](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/grafana/grafana_dashboard.png)
+
+5. Click the **Import** button, this template will be loaded
+
+</Steps>

@@ -1,0 +1,317 @@
+---
+title: "Xray Checker"
+description: "The Xray Checker module: external node monitoring through a real subscription, a status page and a Telegram bot with alerts. Installation, check methods, updates and removal"
+---
+
+import { Steps, Aside } from '@astrojs/starlight/components';
+import Terminal from '../../../components/Terminal.astro';
+import XrayCheckerDiagram from '../../../components/XrayCheckerDiagram.astro';
+
+The `Xray Checker` module sets up external node monitoring: the checker lives on a separate server, fetches a real subscription from the panel and walks every proxy the way a regular user would. A dead node, a datacenter failure or a suffocating network is visible from the outside at once, and the status page and Telegram bot report it to subscribers.
+
+The module assembles two open-source projects:
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Checker
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Walks every proxy of the subscription on a schedule and decides whether the host is alive, sending the result into metrics and onto the status page.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Interval</span><span style="opacity:.92">from 30 seconds, 300 by default</span>
+          <span style="opacity:.55;white-space:nowrap">Methods</span><span style="opacity:.92">IP, HTTP status, download</span>
+          <span style="opacity:.55;white-space:nowrap">Metrics</span><span style="opacity:.92">Prometheus on 127.0.0.1:2112</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(0,229,160,.95), rgba(0,229,160,.12) 55%, rgba(0,229,160,.55));box-shadow:0 0 14px rgba(0,229,160,.3);flex:none;display:inline-block">
+          <img src="https://github.com/kutovoys.png" alt="kutovoys" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/kutovoys" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">kutovoys</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@kutovoys</span>
+          </div>
+          <a href="https://github.com/kutovoys/xray-checker" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(0,229,160,.35);background:rgba(0,229,160,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(0,229,160,.16);flex:none">↗</span>
+            xray-checker
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.16), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        Status page and Telegram bot
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The public state page and the Telegram bot living in it: host uptime, incidents, maintenance, alerts and subscription management.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Domain</span><span style="opacity:.92">e.g. status.example.com</span>
+          <span style="opacity:.55;white-space:nowrap">No domain</span><span style="opacity:.92">localhost or an SSH tunnel</span>
+          <span style="opacity:.55;white-space:nowrap">Commands</span><span style="opacity:.92">/start, then /menu</span>
+          <span style="opacity:.55;white-space:nowrap">Alerts</span><span style="opacity:.92">to chats by ID from the settings</span>
+          <span style="opacity:.55;white-space:nowrap">Data</span><span style="opacity:.92">history and secret.key in a Docker volume</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(88,166,255,.95), rgba(88,166,255,.12) 55%, rgba(88,166,255,.55));box-shadow:0 0 14px rgba(88,166,255,.3);flex:none;display:inline-block">
+          <img src="https://github.com/Mrvibecodic.png" alt="Mrvibecodic" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/Mrvibecodic" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">Mrvibecodic</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@Mrvibecodic</span>
+          </div>
+          <a href="https://github.com/Mrvibecodic/xray-checker-statuspage" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(88,166,255,.35);background:rgba(88,166,255,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(88,166,255,.16);flex:none">↗</span>
+            xray-checker-statuspage
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+## How it works
+
+<XrayCheckerDiagram lang="en" />
+
+The checker gets its subscription one of two ways:
+
+- **Dedicated panel user (recommended).** The module creates a `xray-checker` user in the panel, adds it to the internal groups and takes its subscription: new nodes enter monitoring on their own.
+- **Manual URL.** Any `https://...` subscription link works. When the node set changes, you renew the address yourself.
+
+Every cycle the checker walks the proxies of the subscription with the chosen method and records the result into metrics. The status page shows the history and the bot sends alerts.
+
+:::note[Page cache]
+The status page may start slower than the checker. The install is not considered failed for that: the checker answers on `127.0.0.1:2112`, and the page catches up in a minute or two.
+:::
+
+## Requirements
+
+:::danger[Important]
+Monitoring must be installed on a separate server. The checker probes the nodes from the outside, like a regular user, so it detects not only a node failure but also datacenter or network problems. On a server that also runs a node the "IP" method does not work: the exit through that node comes from the same address.
+:::
+
+- Free ports `2112`, `8080` and `8081`.
+- Docker: when it is missing, the module offers to install the server components itself.
+- A domain for the public status page, for example `status.example.com`. Without a domain the page is reachable only from the server or through an SSH tunnel.
+
+## Installation
+
+Run on the monitoring server:
+
+```bash
+remnawave_reverse
+```
+
+<Steps>
+
+1. In the main menu select `8`:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'REMNAWAVE REVERSE-PROXY by eGames' },
+      { kind: 'dim', text: 'Wiki: https://wiki.egam.es/' },
+      { kind: 'plain' },
+      { kind: 'item', num: '4.', text: 'Node extensions (templates, plugins, core)' },
+      { kind: 'plain' },
+      { kind: 'item', num: '8.', text: 'Xray Checker — subscription monitoring', pick: true },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-13):' },
+    ]} />
+
+2. The module menu opens. Nothing is installed yet, so it holds a single entry:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Xray Checker' },
+      { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/xray-checker' },
+      { kind: 'plain' },
+      { kind: 'plain', text: ' Xray Checker: ', answer: 'not installed' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Install', pick: true },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-1): ' },
+    ]} />
+
+3. The install starts with the red separate-server reminder, then asks for the deployment mode:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Installing Xray Checker' },
+      { kind: 'err', text: 'Monitoring must be installed on a separate server.' },
+      { kind: 'err', text: 'The checker probes the nodes from the outside, like a regular user, so it detects not only a node failure but also datacenter or network problems' },
+      { kind: 'plain' },
+      { kind: 'title', text: 'Deployment mode' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Checker + status page (recommended)', pick: true },
+      { kind: 'item', num: '2.', text: 'Checker only' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2): ' },
+    ]} />
+
+4. Choose which page becomes public:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Which page will be public' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Status page by Mrvibecodic (recommended)', pick: true },
+      { kind: 'dim', text: '    Telegram bot: alerts, incidents, maintenance, subscription management' },
+      { kind: 'item', num: '2.', text: "The checker's own web UI by kutovoys" },
+      { kind: 'dim', text: '    Proxy tiles and Prometheus metrics behind basic auth (login and password generated)' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2): ' },
+    ]} />
+
+5. Subscription source. When this server runs the panel with its subscription page, auto wiring is available:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Subscription source' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Dedicated panel user "xray-checker" (recommended: the subscription picks up new nodes automatically)', pick: true },
+      { kind: 'item', num: '2.', text: 'Enter a subscription URL manually' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2): ', answer: '1' },
+      { kind: 'step', text: '[ * ] Creating the dedicated panel user "xray-checker"...' },
+      { kind: 'ok', text: '[ ✓ ] User "xray-checker" created in the panel.' },
+      { kind: 'step', text: "[ * ] Adding the user to the panel's internal squads..." },
+    ]} />
+
+    With the manual variant the module asks for the `Subscription URL (https://...):` and validates the address.
+
+6. Telegram bot setup: a token from @BotFather, admin IDs and alert chat IDs. Every step is skippable with Enter, and the bot is optional:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'plain', text: 'Telegram bot token to manage the page (Enter - no bot, page only): ', answer: '7481203945:AAH3k2QvLpR9tXmZwYb5C1dE' },
+      { kind: 'plain', text: 'Bot admin IDs, comma-separated (e.g. 123456789): ', answer: '123456789' },
+      { kind: 'plain', text: 'Alert chat IDs, comma-separated (skippable - Enter): ', answer: '' },
+      { kind: 'step', text: 'Checking the bot token...' },
+      { kind: 'step', text: 'Sending a test message to the first admin...' },
+      { kind: 'ok', text: 'The bot responds.' },
+    ]} />
+
+7. Check interval and method:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'plain', text: 'Check interval in seconds (default 300): ', answer: '' },
+      { kind: 'plain' },
+      { kind: 'title', text: 'Check method' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'IP: light request through every proxy (recommended)', pick: true },
+      { kind: 'item', num: '2.', text: 'HTTP status: response code check' },
+      { kind: 'item', num: '3.', text: 'Test file download (~1 MB per proxy per cycle!)' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-3): ', answer: '1' },
+    ]} />
+
+8. The public page domain, then the install runs on its own:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'plain', text: 'Status page domain by Mrvibecodic (e.g. status.example.com, Enter - localhost only): ', answer: 'status.example.com' },
+      { kind: 'step', text: '[ * ] Writing the config to /opt/xray-checker...' },
+      { kind: 'step', text: '[ * ] Downloading images (Docker Hub / ghcr.io)...' },
+      { kind: 'step', text: '[ * ] Starting Xray Checker...' },
+      { kind: 'step', text: '[ * ] Waiting for the containers to answer...' },
+      { kind: 'ok', text: '[ ✓ ] The checker answers on 127.0.0.1:2112.' },
+      { kind: 'plain' },
+      { kind: 'ok', text: '=== Xray Checker is ready ===' },
+      { kind: 'plain' },
+      { kind: 'step', text: 'Status page:' },
+      { kind: 'strong', text: 'https://status.example.com' },
+      { kind: 'plain' },
+      { kind: 'step', text: 'The subscription of user "xray-checker" is wired automatically. Others can be added via the bot (/menu → Subscriptions); they replace the automatic one. Subscription for the bot:' },
+      { kind: 'strong', text: 'https://sub.example.com/d41d8cd98f00b204e9800998ecf8427e' },
+      { kind: 'plain' },
+      { kind: 'step', text: 'Write /start and /menu to the bot: page management, alerts, incidents, maintenance.' },
+    ]} />
+
+</Steps>
+
+When the test message to the bot is not delivered, that is normal the first time: Telegram forbids bots from writing first. Send the bot `/start` (then `/menu`), after which it can answer and send alerts.
+
+## Module menu
+
+After installation the menu shows the state, the public address and the authors:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Xray Checker' },
+  { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/xray-checker' },
+  { kind: 'plain' },
+  { kind: 'plain', text: ' Xray Checker: ', answer: 'running' },
+  { kind: 'plain', text: ' Public page: ', val: 'https://status.example.com' },
+  { kind: 'dim', text: ' Xray Checker by kutovoys (github.com/kutovoys/xray-checker) · status page by Mrvibecodic (github.com/Mrvibecodic/xray-checker-statuspage)' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Status and recent logs' },
+  { kind: 'item', num: '2.', text: 'Restart' },
+  { kind: 'item', num: '3.', text: 'Update images' },
+  { kind: 'plain' },
+  { kind: 'item', num: '4.', text: 'Configure the Telegram bot' },
+  { kind: 'item', num: '5.', text: 'Uninstall' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-5): ' },
+]} />
+
+The `Publish a public page (domain)` entry exists only while the page lives on localhost: once published it disappears, and the address moves into the menu header.
+
+### Status and recent logs
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'ok', text: '=== Xray Checker status ===' },
+  { kind: 'plain' },
+  { kind: 'plain', text: ' Xray Checker: ', answer: 'running' },
+  { kind: 'plain', text: ' (127.0.0.1:2112)' },
+  { kind: 'plain', text: ' Deployment: Checker + status page (recommended)' },
+  { kind: 'plain', text: ' Status page: ', answer: 'running' },
+  { kind: 'plain', text: ' (127.0.0.1:8080)' },
+  { kind: 'plain', text: ' Public page: ', val: 'https://status.example.com' },
+  { kind: 'plain' },
+  { kind: 'dim', text: 'Recent lines of xray-checker:' },
+  { kind: 'dim', text: '  …' },
+]} />
+
+### Telegram bot
+
+The `Configure the Telegram bot` entry repeats the install steps: a new token, admins, alert chats. Leaving the token empty makes the module ask whether to drop the bot entirely: the page stays, managed only through this menu.
+
+### Updates and removal
+
+`Update images` pulls fresh versions of the checker and the page and restarts the stack. `Restart` recreates the containers, keeping the page data. Removal wipes the containers and the status page volume together with its history and `secret.key`, while the `xray-checker` user stays in the panel:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'step', text: '[ * ] Updating images...' },
+  { kind: 'ok', text: '[ ✓ ] Images updated, Xray Checker restarted.' },
+]} />
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'input', text: 'Uninstall Xray Checker? The containers and the status page volume (history, secret.key) will be wiped, while user "xray-checker" stays in the panel (y/n): ', answer: 'y' },
+  { kind: 'step', text: '[ * ] Removing...' },
+  { kind: 'ok', text: '[ ✓ ] Xray Checker removed.' },
+]} />
+
+## Check methods
+
+- **IP** (default): a light request through the proxy, the exit address change is verified. The cheapest way, but only for a checker on a separate server: next to a node it would forever mark it down, and the module warns about that immediately.
+- **HTTP status**: a page is requested through the proxy and the response code is checked. Works with any server layout.
+- **Download**: downloads a test file of about 1 MB through every proxy every cycle. The most honest channel check, but watch the traffic.
+
+When installing on a server that also runs a node, the module flags "IP" with a warning and recommends "HTTP status".

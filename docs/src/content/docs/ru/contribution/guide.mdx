@@ -1,0 +1,154 @@
+---
+title: Руководство по внесению изменений
+description: Как внести изменения в проект Remnawave X Reverse-proxy
+---
+
+import { Steps, LinkButton, FileTree } from '@astrojs/starlight/components';
+
+Вики живёт в папке `docs` репозитория и собирается на Astro Starlight. Ниже весь путь от чистого сервера до отправленного pull request.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Шаг 1. Окружение
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Node.js с npm и git. Всё ставится с официальных сайтов.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Шаг 2. Локальный запуск
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Клон, зависимости и dev-сервер на <code style="font-family:var(--sl-font-mono);font-size:.92em">localhost:4321</code> с горячей перезагрузкой.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Шаг 3. Правки и PR
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Ветка, коммит, push и pull request. Русские страницы лежат рядом с английскими.
+      </div>
+    </div>
+  </div>
+</div>
+
+## Установка Node.js и git
+
+Node.js с npm нужны для сборки документации: скачайте их с [официального сайта Node.js](https://nodejs.org/en/download/). Инструкции по установке git есть на [git-scm.com](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
+
+## Клонирование и запуск
+
+<Steps>
+
+1. Склонируйте репозиторий:
+
+    ```bash
+    git clone https://github.com/eGamesAPI/remnawave-reverse-proxy
+    ```
+
+2. Перейдите в директорию документации и установите зависимости:
+
+    ```bash
+    cd remnawave-reverse-proxy/docs
+    npm install
+    ```
+
+3. Запустите dev-сервер:
+
+    ```bash
+    npm run dev
+    ```
+
+    Документация откроется на `http://localhost:4321`, изменения подхватываются на лету.
+
+</Steps>
+
+## Где что лежит
+
+Английские страницы лежат в `src/content/docs/`, русские в `src/content/docs/ru/` с теми же путями. Меняя страницу, проверьте её парную версию на другом языке.
+
+<FileTree>
+
+- **docs** корневая директория документации
+    - public/
+    - src
+        - assets/
+            - en/
+            - ru/
+        - components/
+        - **content/docs** корневая (en) директория документации
+            - index.mdx
+            - **ru/** русские страницы, те же пути
+                - index.mdx
+        - styles/
+        - content.config.ts
+- astro.config.mjs
+- package.json
+- tsconfig.json
+
+</FileTree>
+
+Starlight ищет файлы `.md` и `.mdx` в `src/content/docs/`: каждый файл становится страницей по своему пути. Изображения складываются в `src/assets/` и встраиваются относительной ссылкой, статические файлы вроде фавиконов живут в `public/`.
+
+## Команды
+
+Все команды выполняются из директории `docs`:
+
+| Команда                   | Действие                                         |
+| :------------------------ | :----------------------------------------------- |
+| `npm install`             | Устанавливает зависимости                        |
+| `npm run dev`             | Запускает локальный сервер на `localhost:4321`   |
+| `npm run build`           | Собирает сайт в `./dist/`                        |
+| `npm run preview`         | Показывает сборку локально перед деплоем         |
+| `npm run astro ...`       | Выполняет команды CLI, например `astro check`    |
+
+## Отправка изменений
+
+<Steps>
+
+1. Создайте ветку под правку:
+
+    ```bash
+    git checkout -b my-change
+    ```
+
+2. Внесите изменения и закоммитьте:
+
+    ```bash
+    git add . && git commit -m "docs: моя правка"
+    ```
+
+3. Отправьте ветку и откройте pull request в [репозитории](https://github.com/eGamesAPI/remnawave-reverse-proxy/pulls):
+
+    ```bash
+    git push -u origin my-change
+    ```
+
+</Steps>
+
+После проверки мы вольём правку, и она появится на [wiki.egam.es](https://wiki.egam.es). Вопросы можно задать в [Telegram-чате](https://t.me/remnawave_reverse).
+
+[![Built with Starlight](https://astro.badg.es/v2/built-with-starlight/tiny.svg)](https://starlight.astro.build)
+
+<div class="not-content" style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.6rem;margin:1rem 0">
+  <LinkButton href="https://starlight.astro.build" icon="open-book" iconPlacement="start">
+    Документация Starlight
+  </LinkButton>
+  <LinkButton href="https://t.me/remnawave_reverse" icon="telegram" iconPlacement="start">
+    Telegram-чат
+  </LinkButton>
+</div>

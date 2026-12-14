@@ -1,0 +1,469 @@
+---
+title: Client balancer (Xray JSON)
+description: "One subscription entry that always follows the fastest host: the panel assembles an Xray JSON config from hidden copies of your hosts, and the client itself measures latency and picks the best route"
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+import Terminal from '../../../components/Terminal.astro';
+import BalancerDiagram from '../../../components/BalancerDiagram.astro';
+import PresetDiagram from '../../../components/PresetDiagram.astro';
+import RoutingComboDiagram from '../../../components/RoutingComboDiagram.astro';
+
+The client balancer gives users one entry in the subscription that always works well. When one of the hosts gets weak or goes down, there is nothing to reconfigure: the client measures the latency of every host and keeps traffic on the two best ones. The panel assembles this config automatically, nothing changes on the nodes, and the original hosts are not deleted: they keep working. While the balancer lives they are hidden from the subscription, so the extra list never gets in the user's way. Removing the balancer puts the entries back, so you can safely try it on a live panel.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Two presets
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        A single pool where the fastest wins, or main hosts with a backup that takes over when the mains are unreachable.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Hidden copies
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The config is assembled from hidden clones of your hosts, and for Mihomo a ready group is added. Regular subscriptions keep the original list untouched.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Checker-safe
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Xray Checker and other subscription types never see the balancer entry, so no false down alerts.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.14), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        Panel-driven
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The Xray JSON template, the clones and the wrapper host are created through the API, with cleanup on teardown.
+      </div>
+    </div>
+  </div>
+</div>
+
+The entry lives in the script menu: **4. Node extensions → Client balancer**.
+
+## How it works
+
+<BalancerDiagram lang="en" />
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em;margin-bottom:.6rem">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Xray JSON clients
+      </div>
+      <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#00e5a0;box-shadow:0 0 6px #00e5a0;flex:none;margin-top:.5em"></span><span>the panel assembles one config from hidden clones of your hosts</span></div>
+        <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#00e5a0;box-shadow:0 0 6px #00e5a0;flex:none;margin-top:.5em"></span><span>every 30 seconds the client measures every host through <code style="font-family:var(--sl-font-mono);font-size:.92em">burstObservatory</code></span></div>
+        <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#00e5a0;box-shadow:0 0 6px #00e5a0;flex:none;margin-top:.5em"></span><span><code style="font-family:var(--sl-font-mono);font-size:.92em">leastLoad</code> keeps connections on the two best, a degraded host is left on its own</span></div>
+    </div>
+  </div>
+  <div style="overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em;margin-bottom:.6rem">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Mihomo clients
+      </div>
+      <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#39c5cf;box-shadow:0 0 6px #39c5cf;flex:none;margin-top:.5em"></span><span>a ready group with your hosts is added to the default Mihomo template</span></div>
+        <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#39c5cf;box-shadow:0 0 6px #39c5cf;flex:none;margin-top:.5em"></span><span>"Always the fastest" works as <code style="font-family:var(--sl-font-mono);font-size:.92em">url-test</code>, "Main with backup" as <code style="font-family:var(--sl-font-mono);font-size:.92em">fallback</code> with your order</span></div>
+        <div style="display:flex;gap:.55rem;margin:.42rem 0;font-size:.87em;line-height:1.62;opacity:.88"><span style="width:6px;height:6px;border-radius:50%;background:#39c5cf;box-shadow:0 0 6px #39c5cf;flex:none;margin-top:.5em"></span><span>the client picks the fastest itself, the plain host group stays next to it, one switch in the client</span></div>
+    </div>
+  </div>
+</div>
+
+The subscription shows one entry with the balancer name, and it has no address of its own: the client connects straight to the hosts inside the balancer.
+
+## Setup
+
+:::note[Panel setting]
+The wizard enables the "Serve JSON at the base subscription path" panel setting on its own: without it the full balancer config only arrives through the direct link with the `/v2ray-json` suffix. When the API change fails, the wizard explains how to flip the setting manually. Mihomo clients need no setting, the group arrives in the plain subscription.
+:::
+
+<Steps>
+
+1. Open **4. Node extensions** and pick `Client balancer`:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Node Extensions' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Selfsteal node template' },
+      { kind: 'dim', text: '    disguise the node as a regular website' },
+      { kind: 'item', num: '2.', text: 'Node Plugins' },
+      { kind: 'dim', text: '    extra features for the node' },
+      { kind: 'item', num: '3.', text: 'SSH access to remote machines' },
+      { kind: 'dim', text: '    saved servers and running commands on them' },
+      { kind: 'item', num: '4.', text: 'Server routing' },
+      { kind: 'dim', text: '    Russian domains through the bridge to the exit server, the rest directly' },
+      { kind: 'item', num: '5.', text: 'Client balancer', pick: true },
+      { kind: 'dim', text: '    one subscription entry instead of a host list' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-5):', answer: '5' },
+    ]} />
+
+2. No balancers yet, create the first one:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Client balancer' },
+      { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/client-balancer/' },
+      { kind: 'plain' },
+      { kind: 'dim', text: ' No balancers configured' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Create a balancer', pick: true },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-1):', answer: '1' },
+    ]} />
+
+3. Pick who will use the balancer. The examples below follow Xray JSON, the Mihomo variant is described in the subsection later:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Who will use the balancer?' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Xray JSON', pick: true },
+      { kind: 'dim', text: '    v2rayN, Happ and other full Xray config clients' },
+      { kind: 'item', num: '2.', text: 'Mihomo' },
+      { kind: 'dim', text: '    Clash Meta, Stash and the like: an auto-picking group in the subscription' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2):', answer: '1' },
+    ]} />
+
+4. Pick the preset. The examples below follow "Always the fastest":
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'How should the client pick a host?' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Always the fastest', pick: true },
+      { kind: 'dim', text: '    the client measures latency and keeps traffic on the two best hosts' },
+      { kind: 'item', num: '2.', text: 'Main with backup' },
+      { kind: 'dim', text: '    traffic uses the main hosts, the first backup takes over when they are unreachable' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2):', answer: '1' },
+    ]} />
+
+5. Pick the main hosts. Hosts of any inbound and profile fit, hidden entries, server-routing bridges and hosts with their own Xray JSON template (a CDN entry, for example) included: the list marks them, and the copy in the config keeps its own transport, keys and host settings. Numbers are entered comma separated:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Main hosts:' },
+      { kind: 'dim', text: ' the pick order stays in the client config; hosts of any inbound fit: hidden, bridge and Xray JSON template ones' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Germany (de-1.example.com) — Germany / VLESS', pick: true },
+      { kind: 'item', num: '2.', text: 'Estonia (ee-1.example.com) — Estonia / VLESS', pick: true },
+      { kind: 'item', num: '3.', text: 'RU→EU bridge (ru-1.example.com) — RU entry / VLESS [bridge]' },
+      { kind: 'item', num: '4.', text: 'CDN entry (cdn-1.example.com) — Germany / VLESS XHTTP [hidden, template]' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Host numbers, comma separated (1-4):', answer: '1,2' },
+    ]} />
+
+6. Enter the name. This is what users see in their subscription, Enter picks "Auto":
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'input', text: 'Name in the subscription (Enter picks Auto):', answer: 'Germany+Estonia' },
+      { kind: 'step', text: 'Creating the Xray JSON subscription template: CB balancer' },
+      { kind: 'ok', text: 'Template created' },
+      { kind: 'step', text: 'Hiding a copy of host Germany...' },
+      { kind: 'ok', text: 'Copy hidden: Germany' },
+      { kind: 'step', text: 'Hiding a copy of host Estonia...' },
+      { kind: 'ok', text: 'Copy hidden: Estonia' },
+      { kind: 'step', text: 'Writing the balancer config into the template...' },
+      { kind: 'ok', text: 'Config written' },
+      { kind: 'step', text: 'Creating the wrapper host Germany+Estonia...' },
+      { kind: 'ok', text: 'Wrapper host ready' },
+      { kind: 'plain' },
+      { kind: 'step', text: 'Hiding the original hosts from the subscription...' },
+      { kind: 'ok', text: 'Original hosts hidden: 2. They return to the subscription once the balancer is removed' },
+      { kind: 'ok', text: 'Done: subscriptions of type Xray JSON now show host Germany+Estonia with 2 main hosts inside' },
+      { kind: 'dim', text: ' Regular subscriptions and Xray Checker never see it, that is by design' },
+    ]} />
+
+</Steps>
+
+The config builds on your Default template: routing rules, DNS and local inbounds are carried over from the panel, and the default rule gives way to the balancer. When the Default carries custom rules, the wizard prints how many of them were carried over.
+
+### A balancer for Mihomo
+
+With Mihomo things are simpler: hosts from any inbound qualify, and the pool is the visible hosts themselves. The wizard adds a ready group into the default Mihomo template, and it appears in the subscription next to the plain host list. The user switches to it once in the client:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Who will use the balancer?' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Xray JSON' },
+  { kind: 'dim', text: '    v2rayN, Happ and other full Xray config clients' },
+  { kind: 'item', num: '2.', text: 'Mihomo', pick: true },
+  { kind: 'dim', text: '    Clash Meta, Stash and the like: an auto-picking group in the subscription' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-2):', answer: '2' },
+  { kind: 'title', text: 'How should the client pick a host?' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Always the fastest', pick: true },
+  { kind: 'dim', text: '    the client measures latency and keeps traffic on the two best hosts' },
+  { kind: 'item', num: '2.', text: 'Main with backup' },
+  { kind: 'dim', text: '    traffic uses the main hosts, the first backup takes over when they are unreachable' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-2):', answer: '1' },
+  { kind: 'title', text: 'Main hosts:' },
+  { kind: 'dim', text: ' the selection order is kept in the client config' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Germany (de-1.example.com) — Germany / VLESS' },
+  { kind: 'item', num: '2.', text: 'Estonia (ee-1.example.com) — Estonia / VLESS' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Host numbers, comma separated (1-2):', answer: '1,2' },
+  { kind: 'input', text: 'Name in the subscription (Enter picks Auto):', answer: 'My Mihomo' },
+  { kind: 'step', text: 'Adding group My Mihomo to the Mihomo template...' },
+  { kind: 'ok', text: 'Done: Mihomo subscriptions now show group My Mihomo' },
+  { kind: 'dim', text: ' The client measures latency itself and keeps traffic on the best host of the group' },
+]} />
+
+The presets turn into native Mihomo groups: "Always the fastest" becomes `url-test`, "Main with backup" becomes `fallback` with your host order. The group re-probes its hosts every 30 seconds. Adding and removing hosts rebuilds the group, teardown removes it from the template and touches nothing else.
+
+## Presets
+
+<Tabs>
+  <TabItem label="Always the fastest">
+
+  One pool, every host equal. The balancer spreads connections across the two best hosts by measured latency (`leastLoad`, `expected: 2`). Fit for a set of similar servers where any of them is a fine choice.
+
+  <PresetDiagram variant="fastest" lang="en" />
+
+  </TabItem>
+  <TabItem label="Main with backup">
+
+  Two groups. Traffic goes through the main hosts; when all of them are unreachable, the client falls back to the first backup host. Fit for a main line abroad plus a spare entry on another territory: the backup sits idle until it is actually needed.
+
+  <PresetDiagram variant="reserve" lang="en" />
+
+  Xray balancers cannot chain into each other (`fallbackTag` names an outbound), so the fallback is the first host of the backup group. Reorder by removing and re-adding hosts when a different one should be first.
+
+  Picking every host as a main is not allowed: the wizard keeps at least one host for the reserve and warns when fewer than two eligible hosts leave no room for two groups.
+
+  The client re-probes the pool every 30 seconds, so switching to the reserve fits into one probe. Connections that were already riding the dead host live until their own timeout.
+
+  </TabItem>
+</Tabs>
+
+Only copies and wrappers of other balancers stay out of the list: the module hides them on its own. Hosts with a personal VLESS Route (bridges) can be picked freely: the copy keeps the route, and the connection goes through the bridge entry as usual. Disabled hosts are never offered, hidden ones are marked in the list.
+
+## Several balancers
+
+There can be as many balancers as you need, each with its own host list, its own Xray JSON template and its own entry in the subscription. Five nodes of Germany gather into a balancer "Germany", five nodes of Finland into another "Finland", and the user sees both entries under different names.
+
+Tearing one down never touches the other, and copies and wrappers of neighbouring balancers never appear in the host picker, so an accidental duplicate record is impossible.
+
+The module menu lists every balancer at once with its mode. Pick a number and its own menu opens with a live status and five actions:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Client balancer' },
+  { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/client-balancer/' },
+  { kind: 'plain' },
+  { kind: 'dim', text: ' Balancers configured: 2' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Germany • mode: fastest of the pool', pick: true },
+  { kind: 'item', num: '2.', text: 'Finland • mode: main with backup' },
+  { kind: 'item', num: '3.', text: 'Create a balancer' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-3):' },
+]} />
+
+## The balancer and server routing
+
+The modules work together because they answer different questions: the balancer on the client picks the entry point, server routing after the entry decides where traffic goes. Russian domains travel through the bridge to the exit server, everything else leaves the entry node directly.
+
+<RoutingComboDiagram variant="alike" lang="en" />
+
+Every hidden copy in the config points at its own node and its rules keep working as configured, so a pool may mix anything: nodes with and without routing, direct entries and bridges, different transports. No shared profile is created, the rules of one node are never carried anywhere, and nodes are never switched. A bridge host (a VLESS Route record) joins the pool with its route intact: the client connects to the bridge entry, and traffic then travels through the exit server as usual.
+
+:::note[Verified on a live panel]
+The scheme with a direct entry, a VLESS Route bridge and an XHTTP entry on its own inbound was run end to end: the pool was built from all three, the backup carried the XHTTP transport with its own keys and port, the bridge kept its route in the config (the marker inside the user id), and the teardown left nothing behind: nodes, profiles, user squads and hosts returned to their original shape.
+:::
+
+
+## Managing
+
+The per-balancer menu shows a live status and five actions:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Balancer Germany+Estonia' },
+  { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/client-balancer/' },
+  { kind: 'plain' },
+  { kind: 'dim', text: ' hosts: 2 main' },
+  { kind: 'dim', text: ' mode: fastest of the pool' },
+  { kind: 'dim', text: ' wrapper host is in place' },
+  { kind: 'dim', text: ' Xray JSON template is in place' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Show hosts' },
+  { kind: 'dim', text: '    live list from the panel with a check that nothing is lost' },
+  { kind: 'item', num: '2.', text: 'Add hosts' },
+  { kind: 'dim', text: '    a hidden copy of each host joins the config' },
+  { kind: 'item', num: '3.', text: 'Remove a host' },
+  { kind: 'dim', text: '    the hidden copy is deleted, the original stays as is' },
+  { kind: 'item', num: '4.', text: 'Rename' },
+  { kind: 'dim', text: '    clients will see the new name in the subscription' },
+  { kind: 'item', num: '5.', text: 'Remove the balancer' },
+  { kind: 'dim', text: '    wrapper, hidden copies and template are deleted, original hosts stay' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-5):' },
+]} />
+
+**Show hosts** checks the stored list against the panel:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Main:' },
+  { kind: 'strong', text: ' Germany (de-1.example.com)' },
+  { kind: 'strong', text: ' Estonia (ee-1.example.com)' },
+  { kind: 'plain' },
+  { kind: 'dim', text: ' Every host is in place' },
+]} />
+
+**Add hosts** offers every eligible host of the panel from any inbound. Copies and originals of this balancer never join the list, so a duplicate is impossible:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Hosts to add:' },
+  { kind: 'dim', text: ' the selection order is kept in the client config. Hosts of any inbound fit, hidden and bridge ones too' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Frankfurt (de-3.example.com) — Germany / VLESS' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Host numbers, comma separated (1-1):', answer: '1' },
+  { kind: 'step', text: 'Hiding a copy of host Frankfurt...' },
+  { kind: 'ok', text: 'Copy hidden: Frankfurt' },
+  { kind: 'step', text: 'Hiding the original hosts from the subscription...' },
+  { kind: 'ok', text: 'Original hosts hidden: 1. They return to the subscription once the balancer is removed' },
+  { kind: 'step', text: 'Refreshing the template config...' },
+  { kind: 'step', text: 'Writing the balancer config into the template...' },
+  { kind: 'ok', text: 'Config written' },
+  { kind: 'ok', text: 'Hosts added: 1' },
+]} />
+
+**Remove a host** deletes the hidden copy and rebuilds the config. The last backup can go, the last main hosts cannot:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Which host to remove?' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Germany (de-1.example.com) — Main', pick: true },
+  { kind: 'item', num: '2.', text: 'Estonia (ee-1.example.com) — Main' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-2):', answer: '1' },
+  { kind: 'step', text: 'At least 2 main hosts must stay, tear the whole balancer down instead' },
+  { kind: 'plain' },
+  { kind: 'ok', text: 'Host removed, config refreshed' },
+]} />
+
+**Rename** changes the entry name in the subscription:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'input', text: 'New name (Enter keeps Germany+Estonia):', answer: 'Europe' },
+  { kind: 'ok', text: 'Host renamed to Europe' },
+]} />
+
+**Remove the balancer** puts everything back: the wrapper, all hidden copies and the template are deleted, the original hosts return to the subscription:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'input', text: '[?] Remove balancer Europe? The wrapper host, hidden copies and the template will be deleted, the original hosts stay (y/n): ', answer: 'y' },
+  { kind: 'step', text: 'Tearing down balancer Europe...' },
+  { kind: 'step', text: 'Restoring the visibility of the original hosts...' },
+  { kind: 'ok', text: 'Original hosts are back in the subscription: 2' },
+  { kind: 'ok', text: 'Balancer removed, original hosts untouched' },
+]} />
+
+## Compatibility notes
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Xray and Mihomo clients
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        An Xray JSON subscription entry for v2rayN and Happ, a group in the Mihomo subscription. base64, Clash, Stash and sing-box clients keep seeing the plain host list.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.16), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        Subscription link
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        For Xray JSON the direct address carries the <code style="font-family:var(--sl-font-mono);font-size:.92em">/v2ray-json</code> suffix, and the wizard enables the "Serve JSON at the base subscription path" setting itself, so the full config arrives from the plain link. Mihomo needs no setting: the group arrives in the plain subscription.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        The checker stays quiet
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Xray Checker monitors the hosts real connections use. The wrapper is excluded from its subscription and the Mihomo group lives only in the Mihomo template: no false down alerts.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Combines with server routing
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        They work together: the balancer picks the entry on the client, routing decides the exit after it. The limits of the combination are described in the section above.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(255,180,84,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(255,180,84,.14), transparent 55%), rgba(255,180,84,.04);box-shadow:0 12px 32px -20px rgba(255,180,84,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(255,180,84,.9), rgba(255,180,84,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#ffb454;box-shadow:0 0 8px rgba(255,180,84,.7);flex:none"></span>
+        A familiar config
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The Xray config builds on top of your Default template: custom rules, DNS and inbounds from the panel are carried into the config automatically, <code style="font-family:var(--sl-font-mono);font-size:.92em">leastLoad</code> gets a one-second budget, SOCKS 10808 and HTTP 10809. Mihomo uses its native <code style="font-family:var(--sl-font-mono);font-size:.92em">url-test</code> and <code style="font-family:var(--sl-font-mono);font-size:.92em">fallback</code> groups. Hand edits of the config live until the next list change, edits of the Default are picked up on every rebuild.
+      </div>
+    </div>
+  </div>
+</div>

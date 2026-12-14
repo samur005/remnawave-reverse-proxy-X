@@ -1,0 +1,266 @@
+---
+title: Installing and Configuring Netbird to Link Servers
+description: A guide on installing and configuring Netbird to link servers
+---
+
+import { Steps } from '@astrojs/starlight/components';
+import { LinkButton } from '@astrojs/starlight/components';
+import ManualNetbirdDiagram from '../../../components/ManualNetbirdDiagram.astro';
+
+This is the manual guide and it works for everyone. If you use our `remnawave-reverse-proxy` script, its module does all of this automatically: [NetBird: the script module](/configuration/netbird-module/).
+
+Netbird is an open-source platform based on WireGuard that allows you to easily create secure private networks. In this guide, we will walk through how to install and configure Netbird to link your Remnawave X panel and nodes so they can communicate securely with each other.
+
+
+## Authors and projects
+
+The project behind the guide and the author of the page.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(255,180,84,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(255,180,84,.14), transparent 55%), rgba(255,180,84,.04);box-shadow:0 12px 32px -20px rgba(255,180,84,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(255,180,84,.9), rgba(255,180,84,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#ffb454;box-shadow:0 0 8px rgba(255,180,84,.7);flex:none"></span>
+        NetBird
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The network of this guide: WireGuard tunnels link the servers into a private network without public ports.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(255,180,84,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Base</span><span style="opacity:.92">WireGuard</span>
+          <span style="opacity:.55;white-space:nowrap">Networks</span><span style="opacity:.92">private, between servers</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(255,180,84,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(255,180,84,.95), rgba(255,180,84,.12) 55%, rgba(255,180,84,.55));box-shadow:0 0 14px rgba(255,180,84,.3);flex:none;display:inline-block">
+          <img src="https://github.com/netbirdio.png" alt="netbirdio" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/netbirdio" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">netbirdio</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@netbirdio</span>
+          </div>
+          <a href="https://github.com/netbirdio/netbird" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(255,180,84,.35);background:rgba(255,180,84,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(255,180,84,.16);flex:none">&#8599;</span>
+            netbird
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.14), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        The guide
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Written and maintained by the author of the remnawave-reverse-proxy script.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Script</span><span style="opacity:.92">remnawave-reverse-proxy</span>
+          <span style="opacity:.55;white-space:nowrap">Telegram</span><span style="opacity:.92">t.me/remnawave_reverse</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(88,166,255,.95), rgba(88,166,255,.12) 55%, rgba(88,166,255,.55));box-shadow:0 0 14px rgba(88,166,255,.3);flex:none;display:inline-block">
+          <img src="https://github.com/eGamesAPI.png" alt="eGamesAPI" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/eGamesAPI" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">eGamesAPI</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@eGamesAPI</span>
+          </div>
+          <a href="https://github.com/eGamesAPI/remnawave-reverse-proxy" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(88,166,255,.35);background:rgba(88,166,255,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(88,166,255,.16);flex:none">&#8599;</span>
+            remnawave-reverse-proxy
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+## How it is arranged
+
+<ManualNetbirdDiagram lang="en" />
+
+The app.netbird.io cloud issues an account and a setup key. Servers join the network with that key: both the panel server and the node server run `netbird up --setup-key` and receive an address like `100.x.x.x`. The panel then reaches the node at that address on port 2222, and the node firewall opens the port for the panel address only.
+
+## Registering on Netbird
+
+<Steps>
+
+1. Open your browser and go to the following link.
+
+    ```bash
+    https://app.netbird.io/
+    ```
+
+2. Create an account.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img 
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/register.png" 
+        alt="Netbird registration" 
+        style={{ maxWidth: '60%' }} 
+      />
+    </div>
+
+3. Click `Sign Up`. Choose a registration method: via email, Google, GitHub, or Microsoft.
+
+4. Fill in the fields (email, password) and confirm your registration via the email you receive.
+
+5. After this, you will be taken to the Netbird Dashboard.
+
+    ![Netbird peer](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/peer.png)
+
+</Steps>
+
+## Creating and Configuring a Setup Key
+
+:::note
+Setup key is a pre-authentication key that allows to register new machines in your network. It simply associates a machine with an account on a first run.
+:::
+
+<Steps>
+
+1. Go to the Setup Keys section. Click the Create Setup Key button.
+
+    ![Netbird setup key](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/setup_key.png)
+
+2. Create the key.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img 
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/create_new_setup_key.png" 
+        alt="Netbird create new setup key" 
+        style={{ maxWidth: '60%' }} 
+      />
+    </div>
+
+3. Enter a name for the key (e.g., `Key`).
+
+4. Enable the `Make this key reusable` slider so the key can be used for multiple servers (up to 30 peers).
+
+5. Set `Expires in` to `Unlimited` so the key does not expire.
+
+6. Click `Create Setup Key`.
+
+7. Save your key. A window will appear with the generated key.
+Copy the key and save it in a safe place for future use.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img 
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/key.png" 
+        alt="Netbird key" 
+        style={{ maxWidth: '60%' }} 
+      />
+    </div>
+
+</Steps>
+
+## Installing Netbird on the Panel Server Remnawave X
+
+<Steps>
+
+1. Click the `Install Netbird` button.
+    A window with installation instructions will open.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img 
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/install_netbird.png" 
+        alt="Netbird create setup key" 
+        style={{ maxWidth: '75%' }} 
+      />
+    </div>
+
+2. Install Netbird on the Remnawave X panel server. Run the command to install Netbird:
+
+    ```bash
+    curl -fsSL https://pkgs.netbird.io/install.sh | sh
+    ```
+
+    ![Netbird setup](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/setup_netbird.png)
+
+3. Launch Netbird with the key you copied earlier. Execute the command to connect using the saved key (you will have your own key):
+
+    ```bash
+    netbird up --setup-key YOUR-COPIED-KEY
+    ```
+
+    ![Netbird setup](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/setup_netbird2.png)
+
+4. Wait for the `Connected` message, indicating a successful connection.
+
+</Steps>
+
+## Verifying the Connection
+
+Return to the Dashboard and go to the Peers section.
+
+Ensure that the Remnawave X panel peer is shown as connected.
+
+![Netbird peer](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/peer_netbird.png)
+
+## Installing Netbird on the Node Server Remnawave X
+
+Follow the same installation steps as on the [`panel server`](https://wiki.egam.es/configuration/netbird/#installing-netbird-on-the-panel-server-remnawave).
+
+Return to the Dashboard Netbird and go to the Peers section. Ensure that the node peer is shown as connected.
+
+![Netbird peer](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/peer_netbird_node.png)
+
+## Configuring the Firewall (UFW) on the Node Server
+
+In the Netbird Dashboard, find the Netbird IP address of the panel Remnawave X (in our case, it's 100.88.38.121; yours may be different).
+Run the command to open port 2222 (TCP) for this IP:
+
+```bash
+ufw allow from 100.88.38.121 to any port 2222 proto tcp
+```
+
+Reload the firewall:
+
+```bash
+ufw reload
+```
+
+## Configuring IP adress Netbird in the Remnawave X Panel
+
+<Steps>
+
+1. Go to your Remnawave X panel, navigate to `Nodes` → `Manage`.
+
+2. Select the node where Netbird is installed.
+
+3. In the `Address` field, enter the Netbird IP address of the node (in our case, it's 100.88.74.220; yours may be different).
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img 
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/ip_netbird_node.png" 
+        alt="Netbird create setup key" 
+        style={{ maxWidth: '75%' }} 
+      />
+    </div>
+    
+    Click the `Save` button.
+
+</Steps>
+
+## Verifying the Connection
+
+![Netbird peer](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/netbird/ip_netbird_node1.png)
+
+The node is now connected to the Remnawave X panel via Netbird.
+Ensure that the connection between the panel and the node is working (e.g., check access via IP with ping or SSH).
+
+## Summary
+
+- Your Remnawave X panel and the node server are now linked through a secure Netbird tunnel.
+- You can use this channel for secure data exchange or to manage the node via port 2222.
+- Netbird simplifies setup and provides high security through WireGuard.

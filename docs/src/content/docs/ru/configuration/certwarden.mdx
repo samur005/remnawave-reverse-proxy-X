@@ -1,0 +1,952 @@
+---
+title: Руководство по установке и настройке Cert Warden
+description: 'Установка Cert Warden: центральный сервер сертификатов с проверкой DNS-01 через Cloudflare, Gcore или Bunny.net и раздачей сертификатов клиентам.'
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+import CertwardenDiagram from '../../../../components/CertwardenDiagram.astro';
+
+**Cert Warden** хранит SSL-сертификаты в одном месте и раздаёт их серверам: сам получает и продлевает их по ACME (Let's Encrypt), а клиенты забирают файлы по API-ключам и перезапускают свои сервисы. Это удобно, когда доменов и серверов много: за все сертификаты отвечает один сервер, certbot на каждом не нужен.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Где ставим
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Развернём на сервере панели Remnawave X. Подойдёт и любой другой сервер.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Проверка домена
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Метод DNS-01: у Cloudflare свой провайдер, Gcore и Bunny.net подключаются через lego.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Раздача клиентам
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Клиент Cert Warden на каждом сервере скачивает сертификаты и перезапускает сервисы.
+      </div>
+    </div>
+  </div>
+</div>
+
+## Авторы и проекты
+
+Два проекта, на которых стоит это руководство, и человек, помогший собрать саму страницу.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Cert Warden
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Сервер сертификатов из руководства: получает и продлевает их по ACME, проверяет домен через DNS-01 и раздаёт клиентам по API-ключам.
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(0,229,160,.95), rgba(0,229,160,.12) 55%, rgba(0,229,160,.55));box-shadow:0 0 14px rgba(0,229,160,.3);flex:none;display:inline-block">
+          <img src="https://github.com/gregtwallace.png" alt="gregtwallace" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/gregtwallace" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">gregtwallace</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@gregtwallace</span>
+          </div>
+          <a href="https://github.com/gregtwallace/certwarden" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(0,229,160,.35);background:rgba(0,229,160,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(0,229,160,.16);flex:none">↗</span>
+            certwarden
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Форк клиента
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Клиент со вкладки «Форк»: сам опрашивает сервер по расписанию, не открывает портов и обходится без AES-ключа.
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(57,197,207,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(57,197,207,.95), rgba(57,197,207,.12) 55%, rgba(57,197,207,.55));box-shadow:0 0 14px rgba(57,197,207,.3);flex:none;display:inline-block">
+          <img src="https://github.com/mishkatik.png" alt="mishkatik" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/mishkatik" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">mishkatik</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@mishkatik</span>
+          </div>
+          <a href="https://github.com/mishkatik/certwarden-client" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(57,197,207,.35);background:rgba(57,197,207,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(57,197,207,.16);flex:none">↗</span>
+            certwarden-client
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Помощь по гайду
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Руководство по Cert Warden построено в соавторстве: структура, шаги и формулировки этой страницы выверены вместе с maposia.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(188,140,255,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Роль</span><span style="opacity:.92">соавтор руководства</span>
+          <span style="opacity:.55;white-space:nowrap">Помог</span><span style="opacity:.92">собрать структуру, шаги и текст</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(188,140,255,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(188,140,255,.95), rgba(188,140,255,.12) 55%, rgba(188,140,255,.55));box-shadow:0 0 14px rgba(188,140,255,.3);flex:none;display:inline-block">
+          <img src="https://github.com/maposia.png" alt="maposia" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/maposia" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">maposia</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@maposia</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+## Как это работает
+
+<CertwardenDiagram lang="ru" />
+
+Cert Warden заказывает сертификаты у Let's Encrypt и доказывает владение доменом DNS-01-записью у DNS-провайдера. Готовые сертификаты он хранит у себя и раздаёт клиентам по API-ключам: клиент на каждом сервере сам раз в несколько часов опрашивает Cert Warden, при обновлении скачивает pem-файлы, кладёт их на диск и перезапускает свой веб-сервер. Панели за Caddy файловые сертификаты не нужны: Caddy получает их сам.
+
+## Установка Cert Warden
+
+:::danger[Важно]
+Устанавливать **Cert Warden** будем на сервер панели **Remnawave X**, но вы можете установить его на любой другой сервер. Владение доменом проверяем методом DNS-01: ниже разобраны Cloudflare, Gcore и Bunny.net.
+:::
+
+<Steps>
+
+1. Создаём директорию для Cert Warden и файл `docker-compose.yml`:
+
+    ```bash
+    mkdir /opt/certwarden && cd /opt/certwarden && nano docker-compose.yml
+    ```
+
+    Вставляем следующее содержимое:
+
+    ```yaml title="docker-compose.yml"
+    services:
+      certwarden:
+        container_name: certwarden
+        image: ghcr.io/gregtwallace/certwarden:latest
+        restart: unless-stopped
+        ports:
+          - '127.0.0.1:4050:4050'
+        volumes:
+          - ./certwarden-data:/app/data
+        networks:
+          - remnawave-network
+        logging:
+          driver: 'json-file'
+          options:
+            max-size: '30m'
+            max-file: '5'
+
+    networks:
+      remnawave-network:
+        name: remnawave-network
+        driver: bridge
+        external: true
+    ```
+
+2. Запускаем Cert Warden:
+
+    ```bash
+    cd /opt/certwarden && docker compose up -d && docker compose logs -f
+    ```
+
+3. Добавляем Cert Warden в веб-сервер панели, чтобы его интерфейс был доступен по своему домену:
+
+    <Tabs>
+    <TabItem label="Nginx">
+
+    ```bash
+    cd /opt/remnawave && nano nginx.conf
+    ```
+
+    Добавляем секцию upstream:
+
+    ```nginx title="nginx.conf"
+    upstream certwarden {
+        server 127.0.0.1:4050;
+    }
+    ```
+
+    Добавляем секцию server:
+
+    ```nginx title="nginx.conf" "yourdomain.com"
+    server {
+        listen 443 ssl;
+        server_name certwarden.yourdomain.com; # Не забудьте добавить запись DNS в Cloudflare
+        http2 on;
+
+        ssl_certificate "/etc/nginx/ssl/yourdomain.com/fullchain.pem";
+        ssl_certificate_key "/etc/nginx/ssl/yourdomain.com/privkey.pem";
+        ssl_trusted_certificate "/etc/nginx/ssl/yourdomain.com/fullchain.pem";
+
+        location / {
+            proxy_pass http://certwarden;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+        }
+    }
+    ```
+
+    Перезапускаем nginx:
+
+    ```bash
+    cd /opt/remnawave && docker compose down remnawave-nginx && docker compose up -d remnawave-nginx
+    ```
+
+    </TabItem>
+    <TabItem label="Caddy">
+
+    ```bash
+    cd /opt/remnawave && nano Caddyfile
+    ```
+
+    Добавляем в конец файла сайт Cert Warden:
+
+    ```caddyfile title="Caddyfile" "yourdomain.com"
+    certwarden.yourdomain.com {
+        reverse_proxy 127.0.0.1:4050
+    }
+    ```
+
+    Сертификат на этот домен Caddy получит сам, как и для панели.
+
+    Перезапускаем Caddy:
+
+    ```bash
+    cd /opt/remnawave && docker compose restart remnawave-caddy
+    ```
+
+    </TabItem>
+    </Tabs>
+
+4. Открываем браузер и переходим по ссылке:
+
+    :::danger[Важно]
+    Не забываем добавить запись DNS для вашего домена у провайдера DNS.
+    :::
+
+    ```bash "yourdomain.com"
+    https://certwarden.yourdomain.com
+    ```
+
+5. Входим в систему, используя логин `admin` и пароль `password`:
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_login.png"
+        alt="Cert Warden Login"
+        style={{ maxWidth: '50%' }}
+      />
+    </div>
+
+6. Попадаем на главную страницу:
+
+    ![Cert Warden dashboard](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_dashboard.png)
+
+7. Переходим в раздел `Settings` и меняем текущий пароль.
+
+</Steps>
+
+## Настройка Provider
+
+Провайдер отвечает за DNS-записи при проверке домена. У Cloudflare в Cert Warden есть нативный провайдер, Gcore и Bunny.net подключаются через встроенный движок lego.
+
+<Tabs>
+<TabItem label="Cloudflare">
+
+<Steps>
+
+1. Переходим в раздел `Providers` и нажимаем `New Provider`.
+
+2. Выбираем `DNS-01 Cloudflare`.
+
+3. В поле `Domains` вводим домен, для которого будем получать wildcard-сертификаты.
+
+4. В поле `API Access Method` выбираем `API Token`. Инструкцию по созданию токена с правами `Zone:Edit` можно найти в [официальной документации Cloudflare](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/).
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_new_challenge_provider.png"
+        alt="Cert Warden New Challenge Provider"
+        style={{ maxWidth: '60%' }}
+      />
+    </div>
+
+5. Нажимаем `Submit`.
+
+</Steps>
+
+</TabItem>
+<TabItem label="Gcore">
+
+<Steps>
+
+1. Переходим в раздел `Providers` и нажимаем `New Provider`.
+
+2. Выбираем `DNS-01 go-acme (le-go)`.
+
+3. В поле `Domains` вводим домен, для которого будем получать wildcard-сертификаты (например, `*.example.com`).
+
+4. В поле `Code` вводим код провайдера: `gcore`.
+
+5. В поле `Environment Variables` добавляем постоянный API-токен из панели Gcore в формате `ИМЯ=ЗНАЧЕНИЕ`, без слова `export`:
+
+    ```text "GCORE_PERMANENT_API_TOKEN"
+    GCORE_PERMANENT_API_TOKEN=ваш_постоянный_токен
+    ```
+
+6. Нажимаем `Submit`.
+
+</Steps>
+
+</TabItem>
+<TabItem label="Bunny.net">
+
+<Steps>
+
+1. Переходим в раздел `Providers` и нажимаем `New Provider`.
+
+2. Выбираем `DNS-01 go-acme (le-go)`.
+
+3. В поле `Domains` вводим домен, для которого будем получать wildcard-сертификаты (например, `*.example.com`).
+
+4. В поле `Code` вводим код провайдера: `bunny`.
+
+5. В поле `Environment Variables` добавляем Access Key из аккаунта bunny.net в формате `ИМЯ=ЗНАЧЕНИЕ`, без слова `export`:
+
+    ```text "BUNNY_API_KEY"
+    BUNNY_API_KEY=ваш_ключ
+    ```
+
+6. Нажимаем `Submit`.
+
+</Steps>
+
+</TabItem>
+</Tabs>
+
+:::note
+Полный список кодов провайдеров и их переменных приведён в [документации lego](https://go-acme.github.io/lego/dns/). Cert Warden перенаправляет переменные в lego как есть.
+:::
+
+## Настройка Private Key
+
+<Steps>
+
+1. Переходим в раздел `Private Keys` и нажимаем `New Key`.
+
+2. В `Name` вводим название ключа (например, `ACME`).
+
+3. `Key Generation Algorithm` указываем `ECDSA P-384` (рекомендуемый алгоритм для высокой безопасности и совместимости).
+
+4. Ставим галочку на `Disable API Key`.
+
+5. Нажимаем `Submit`.
+
+6. Откроется окно с Private Key, в нём тоже нажимаем `Submit`.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_private_key.png"
+        alt="Cert Warden New Private Key"
+        style={{ maxWidth: '60%' }}
+      />
+    </div>
+
+</Steps>
+
+## Настройка ACME Accounts
+
+<Steps>
+
+1. Переходим в раздел `ACME Accounts` и нажимаем `New Account`.
+
+2. В поле `Name` вводим название нашего домена или другое название.
+
+3. В поле `Contact E-mail Address` указываем email для уведомлений.
+
+4. В поле `ACME Server` выбираем `Let’s Encrypt`.
+
+5. В поле `Private Key` выбираем ранее созданный ключ.
+
+6. Ставим галочку на `Accept ACME Server's Terms of Service`.
+
+7. Нажимаем `Submit`.
+
+8. Откроется окно с данными аккаунта:
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_acme_accounts.png"
+        alt="Cert Warden New ACME Account"
+        style={{ maxWidth: '60%' }}
+      />
+    </div>
+
+9. Нажимаем кнопку `REGISTER`, статус аккаунта должен стать `Valid`.
+
+10. Нажимаем `Submit`.
+
+</Steps>
+
+## Настройка Certificates
+
+<Steps>
+
+1. Переходим в раздел `Certificates` и нажимаем `New Certificate`.
+
+2. В поле `Name` вводим название нашего домена или другое название.
+
+3. В поле `ACME Account` выбираем ранее созданный аккаунт.
+
+4. В поле `Subject (and Common Name)` вводим домен 2 уровня, например `example.com`.
+
+5. Нажимаем кнопку `ADD` и в поле `Alternate Name 1` вводим wildcard-домен `*.example.com`.
+
+6. Нажимаем `Submit`.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_certificates.png"
+        alt="Cert Warden New Certificate"
+        style={{ maxWidth: '60%' }}
+      />
+    </div>
+
+7. Внизу появится окно `ACME Orders`:
+
+      ![Cert Warden ACME Orders](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_acme_orders.png)
+
+8. Нажимаем кнопку `PLACE NEW ORDER`.
+
+9. Ждём, пока сертификат будет получен. Состояние видно в разделе `ACME Queue`: как только домен исчезнет из очереди, сертификат готов.
+
+10. Переходим в раздел `Dashboard` и видим, что сертификат получен, и сколько дней осталось до конца срока.
+
+      ![Cert Warden Dashboard](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_dashboard_certificate.png)
+
+</Steps>
+
+## Cert Warden Client
+
+Клиент Cert Warden работает как Docker-контейнер: забирает сертификаты с сервера по API-ключам, сохраняет файлы на диск и перезапускает указанные контейнеры, чтобы сервисы подхватили обновление.
+
+Гайд покрывает обе версии клиента. [Официальный клиент](https://github.com/gregtwallace/certwarden-client) здесь основной: сертификат клиенту отправляет сам сервер, поэтому клиент держит открытый порт и расшифровывает данные AES-ключом. Альтернатива, [форк mishkatik/certwarden-client](https://github.com/mishkatik/certwarden-client), переворачивает схему: клиент сам опрашивает сервер, портов не открывает, AES-ключ не нужен.
+
+Как ведёт себя форк:
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Опрос по расписанию
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        При запуске и затем раз в заданный интервал клиент делает один запрос к Cert Warden. Если сертификат не менялся, сервер отвечает пустым <code style="font-family:var(--sl-font-mono)">304</code>, и ничего не скачивается.
+      </div>
+      <div style="font-size:.85em;display:grid;grid-template-columns:auto 1fr;gap:0.3rem 0.9rem;align-items:baseline;margin-top:0.65rem">
+        <span style="opacity:.6;white-space:nowrap">Интервал</span><span><code style="font-family:var(--sl-font-mono)">CW_CLIENT_POLL_INTERVAL</code>, по умолчанию 6 часов</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Первый запуск
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        При первом запуске клиент не ждёт окна продления: сразу скачивает сертификат, записывает файлы и перезапускает контейнеры.
+      </div>
+      <div style="font-size:.85em;display:grid;grid-template-columns:auto 1fr;gap:0.3rem 0.9rem;align-items:baseline;margin-top:0.65rem">
+        <span style="opacity:.6;white-space:nowrap">Файлы</span><span><code style="font-family:var(--sl-font-mono)">fullchain.pem</code> и <code style="font-family:var(--sl-font-mono)">privkey.pem</code></span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Окно продления
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Продлённый сертификат клиент записывает в заданное окно времени, в примере ниже это с 02:00 до 03:00, и после этого перезапускает контейнеры.
+      </div>
+      <div style="font-size:.85em;display:grid;grid-template-columns:auto 1fr;gap:0.3rem 0.9rem;align-items:baseline;margin-top:0.65rem">
+        <span style="opacity:.6;white-space:nowrap">Окно</span><span><code style="font-family:var(--sl-font-mono)">FILE_UPDATE_TIME_START</code> / <code style="font-family:var(--sl-font-mono)">FILE_UPDATE_TIME_END</code></span>
+        <span style="opacity:.6;white-space:nowrap">Дни</span><span><code style="font-family:var(--sl-font-mono)">FILE_UPDATE_DAYS_OF_WEEK</code></span>
+        <span style="opacity:.6;white-space:nowrap">Часовой пояс</span><span>из переменной <code style="font-family:var(--sl-font-mono)">TZ</code>, без неё UTC</span>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.14), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        Повтор при сбое
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Если сервер недоступен или API-ключ неверный, клиент не останавливается: пишет ошибку в лог и повторяет попытку.
+      </div>
+      <div style="font-size:.85em;display:grid;grid-template-columns:auto 1fr;gap:0.3rem 0.9rem;align-items:baseline;margin-top:0.65rem">
+        <span style="opacity:.6;white-space:nowrap">Первая пауза</span><span>15 минут</span>
+        <span style="opacity:.6;white-space:nowrap">Рост</span><span>пауза удваивается после каждой неудачи</span>
+        <span style="opacity:.6;white-space:nowrap">Предел</span><span>интервал опроса</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+:::note
+Форку нужен сервер Cert Warden версии 0.18.2 или новее. Образ `ghcr.io/gregtwallace/certwarden:latest` из инструкции выше подходит.
+:::
+
+:::tip[Панель за Caddy]
+Если панель стоит за Caddy, отдельные файлы сертификатов ей не нужны: Caddy получает и продлевает их сам. Клиент Cert Warden тогда нужен остальным сервисам с файловыми сертификатами, например nginx нод.
+:::
+
+## Клиент на сервере панели Remnawave X
+
+<Tabs>
+<TabItem label="Официальный клиент">
+
+<Steps>
+
+1. Создаём директорию для клиента:
+
+    ```bash
+    mkdir -p /opt/certwardenclient/certs && cd /opt/certwardenclient && nano docker-compose.yml
+    ```
+
+    Вставляем следующее содержимое:
+
+    ```yaml title="docker-compose.yml" "pLZEc_QvSka8syfQtuTfArblalMKU6C6Ke1uIji0E5g" "https://certwarden.example.com" "example.com" "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo" "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+    services:
+        certwardenclient:
+          image: ghcr.io/gregtwallace/certwarden-client:latest
+          container_name: certwardenclient
+          restart: unless-stopped
+          ports:
+            - '127.0.0.1:5055:5055'
+          volumes:
+            - /var/run/docker.sock:/var/run/docker.sock
+            - /opt/certwardenclient/certs:/opt/certwarden/certs
+          environment:
+            TZ: "Europe/Moscow"
+            CW_CLIENT_FILE_UPDATE_TIME_START: "02:00"
+            CW_CLIENT_FILE_UPDATE_TIME_END: "03:00"
+            CW_CLIENT_FILE_UPDATE_DAYS_OF_WEEK: "Mon Tue Wed Thu Fri Sat Sun"
+            CW_CLIENT_RESTART_DOCKER_CONTAINER0: "remnawave-nginx"
+            CW_CLIENT_AES_KEY_BASE64: "pLZEc_QvSka8syfQtuTfArblalMKU6C6Ke1uIji0E5g"
+            CW_CLIENT_SERVER_ADDRESS: "https://certwarden.example.com"
+            CW_CLIENT_KEY_NAME: "example.com"
+            CW_CLIENT_KEY_APIKEY: "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+            CW_CLIENT_CERT_NAME: "example.com"
+            CW_CLIENT_CERT_APIKEY: "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+            CW_CLIENT_CERT_PATH: "/opt/certwarden/certs"
+            CW_CLIENT_KEY_PEM_FILENAME: "privkey.pem"
+            CW_CLIENT_CERTCHAIN_PEM_FILENAME: "fullchain.pem"
+          networks:
+            - remnawave-network
+          logging:
+            driver: 'json-file'
+            options:
+              max-size: '30m'
+              max-file: '5'
+
+    networks:
+        remnawave-network:
+          name: remnawave-network
+          driver: bridge
+          external: true
+    ```
+
+    В `CW_CLIENT_RESTART_DOCKER_CONTAINER0` указан `remnawave-nginx`. Для панели за Caddy это `remnawave-caddy`.
+
+2. `CW_CLIENT_AES_KEY_BASE64` это ключ из раздела `Certificates` → `Post Processing` → `Client AES Key`. Нажмите кнопку `GENERATE`, чтобы получить его.
+
+    <div style={{ display: 'flex', justifyContent: 'center' }}>
+      <img
+        src="https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_aes_key.png"
+        alt="Cert Warden AES Key"
+        style={{ maxWidth: '50%' }}
+      />
+    </div>
+
+3. `CW_CLIENT_SERVER_ADDRESS` это адрес сервера Cert Warden, например `https://certwarden.example.com`.
+
+4. `CW_CLIENT_KEY_NAME` и `CW_CLIENT_KEY_APIKEY` это название и API-ключ приватного ключа из раздела `Private Keys`.
+
+5. `CW_CLIENT_CERT_NAME` и `CW_CLIENT_CERT_APIKEY` это название и API-ключ сертификата из раздела `Certificates`.
+
+6. Запускаем клиент:
+
+    ```bash
+    cd /opt/certwardenclient && docker compose up -d && docker compose logs -f
+    ```
+
+7. В папке `/opt/certwardenclient/certs` должны появиться файлы `fullchain.pem` и `privkey.pem`.
+
+8. Монтируем их в `docker-compose.yml` панели:
+
+    ```bash
+    cd /opt/remnawave && nano docker-compose.yml
+    ```
+
+    Добавляем в volumes, не забудьте указать ваш домен:
+
+    ```yaml title="docker-compose.yml" "yourdomain.com"
+    volumes:
+      - /opt/certwardenclient/certs/fullchain.pem:/etc/nginx/ssl/yourdomain.com/fullchain.pem
+      - /opt/certwardenclient/certs/privkey.pem:/etc/nginx/ssl/yourdomain.com/privkey.pem
+    ```
+
+9. Перезапускаем nginx:
+
+    ```bash
+    cd /opt/remnawave && docker compose down remnawave-nginx && docker compose up -d remnawave-nginx
+    ```
+
+</Steps>
+
+</TabItem>
+<TabItem label="Форк">
+
+<Steps>
+
+1. Проверяем настройки сертификата в Cert Warden: в разделе `Certificates` → `Post Processing` → `Client` адрес клиента и `Client AES Key` должны быть пустыми. Клиент сам забирает сертификат, отправлять его некуда. Если там что-то заполнено, сервер будет писать ошибку при каждом продлении.
+
+2. Создаём директорию для клиента:
+
+    ```bash
+    mkdir -p /opt/certwardenclient/certs && cd /opt/certwardenclient && nano docker-compose.yml
+    ```
+
+    Вставляем следующее содержимое:
+
+    ```yaml title="docker-compose.yml" "https://certwarden.example.com" "example.com" "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v" "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+    services:
+        certwardenclient:
+          image: ghcr.io/mishkatik/certwarden-client:latest
+          container_name: certwardenclient
+          restart: unless-stopped
+          volumes:
+            - /var/run/docker.sock:/var/run/docker.sock
+            - /opt/certwardenclient/certs:/opt/certwarden/certs
+          environment:
+            TZ: "Europe/Moscow"
+            CW_CLIENT_SERVER_ADDRESS: "https://certwarden.example.com"
+            CW_CLIENT_POLL_INTERVAL: "6h"
+            CW_CLIENT_0_CERT_NAME: "example.com"
+            CW_CLIENT_0_CERT_APIKEY: "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+            CW_CLIENT_0_KEY_APIKEY: "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+            CW_CLIENT_0_FILE_UPDATE_TIME_START: "02:00"
+            CW_CLIENT_0_FILE_UPDATE_TIME_END: "03:00"
+            CW_CLIENT_0_FILE_UPDATE_DAYS_OF_WEEK: "Mon Tue Wed Thu Fri Sat Sun"
+            CW_CLIENT_0_RESTART_DOCKER_CONTAINER0: "remnawave-nginx"
+            CW_CLIENT_0_CERT_PATH: "/opt/certwarden/certs"
+            CW_CLIENT_0_KEY_PEM_FILENAME: "privkey.pem"
+            CW_CLIENT_0_CERTCHAIN_PEM_FILENAME: "fullchain.pem"
+          logging:
+            driver: 'json-file'
+            options:
+              max-size: '30m'
+              max-file: '5'
+    ```
+
+    В `CW_CLIENT_0_RESTART_DOCKER_CONTAINER0` указан `remnawave-nginx`. Для панели за Caddy это `remnawave-caddy`.
+
+    :::note[Фиксация версии образа]
+    Тег `latest` со временем начинает указывать на новый образ. Текущий дайджест показывает команда `docker buildx imagetools inspect ghcr.io/mishkatik/certwarden-client:latest` (в выводе также видны аттестаты сборки: образ собирается CI из репозитория форка). Чтобы версия не менялась без вашего участия, подставьте дайджест вместо тега: `ghcr.io/mishkatik/certwarden-client@sha256:<дайджест>`. Дайджест неизменяем: обновление произойдёт только когда вы сами замените его в компоузах.
+    :::
+
+3. `CW_CLIENT_SERVER_ADDRESS` это адрес сервера Cert Warden, например `https://certwarden.example.com`. Адрес должен начинаться с `https://`, иначе клиент не запустится.
+
+4. `CW_CLIENT_POLL_INTERVAL` задаёт, как часто опрашивать сервер: `30m`, `6h`, `12h` и т. п., но не чаще раза в минуту. Сервер пишет в лог каждый запрос, поэтому слишком короткий интервал его засоряет.
+
+5. `CW_CLIENT_0_CERT_NAME` и `CW_CLIENT_0_CERT_APIKEY` это название и API-ключ сертификата из раздела `Certificates`.
+
+6. `CW_CLIENT_0_KEY_APIKEY` это API-ключ приватного ключа, который использует сертификат (раздел `Private Keys`). Если на сервере переключить сертификат на другой ключ, обновите эту переменную и перезапустите клиент.
+
+7. `CW_CLIENT_0_FILE_UPDATE_TIME_START`, `CW_CLIENT_0_FILE_UPDATE_TIME_END` и `CW_CLIENT_0_FILE_UPDATE_DAYS_OF_WEEK` задают окно, в которое клиент записывает продлённый сертификат и перезапускает контейнеры. Время считается по часовому поясу из `TZ`, без него по UTC.
+
+8. Запускаем клиент:
+
+    ```bash
+    cd /opt/certwardenclient && docker compose up -d && docker compose logs -f
+    ```
+
+9. В папке `/opt/certwardenclient/certs` должны появиться файлы `fullchain.pem` и `privkey.pem`.
+
+10. Монтируем их в `docker-compose.yml` панели:
+
+    ```bash
+    cd /opt/remnawave && nano docker-compose.yml
+    ```
+
+    Добавляем в volumes, не забудьте указать ваш домен:
+
+    ```yaml title="docker-compose.yml" "yourdomain.com"
+    volumes:
+      - /opt/certwardenclient/certs/fullchain.pem:/etc/nginx/ssl/yourdomain.com/fullchain.pem
+      - /opt/certwardenclient/certs/privkey.pem:/etc/nginx/ssl/yourdomain.com/privkey.pem
+    ```
+
+11. Перезапускаем nginx:
+
+    ```bash
+    cd /opt/remnawave && docker compose down remnawave-nginx && docker compose up -d remnawave-nginx
+    ```
+
+</Steps>
+
+:::caution[Переход с официального клиента]
+Если клиент уже стоит в официальном варианте (образ `ghcr.io/gregtwallace/certwarden-client`):
+
+1. В Cert Warden у сертификата в `Certificates` → `Post Processing` → `Client` очистите адрес клиента и `Client AES Key`.
+2. В `/opt/certwardenclient/docker-compose.yml` смените образ на `ghcr.io/mishkatik/certwarden-client:latest`, удалите `ports` и переменные `CW_CLIENT_AES_KEY_BASE64` и `CW_CLIENT_KEY_NAME`.
+3. Пересоздайте контейнер: `cd /opt/certwardenclient && docker compose up -d`.
+
+Переменные без индекса (`CW_CLIENT_CERT_NAME` и другие) форк понимает, переписывать их на `CW_CLIENT_0_*` не обязательно.
+:::
+
+:::tip[Несколько сертификатов и контейнеров]
+Ещё один сертификат добавляется блоком переменных с индексом `1`: `CW_CLIENT_1_CERT_NAME`, `CW_CLIENT_1_CERT_APIKEY`, `CW_CLIENT_1_KEY_APIKEY` и так далее. Задайте ему свои имена файлов (`CW_CLIENT_1_KEY_PEM_FILENAME`, `CW_CLIENT_1_CERTCHAIN_PEM_FILENAME`), чтобы сертификаты не перезаписали друг друга. Дополнительные контейнеры для перезапуска указываются в `CW_CLIENT_0_RESTART_DOCKER_CONTAINER1`, `CW_CLIENT_0_RESTART_DOCKER_CONTAINER2` и так далее, нумерация без пропусков.
+:::
+
+</TabItem>
+</Tabs>
+
+## Клиент на сервере ноды Remnawave X
+
+:::note
+Аналогично ставится и на другие ноды, которые будут получать сертификаты от Cert Warden. Обойтись без клиента можно: на сервере ноды сертификаты умеет выпускать и продлевать сам скрипт (пункт `11` «Управление сертификатами домена» → «Обновить текущие сертификаты»), а при добавлении ноды через меню сертификаты разворачиваются автоматически. Клиент Cert Warden нужен, только если вы хотите раздавать все сертификаты из одного места.
+:::
+
+<Tabs>
+<TabItem label="Официальный клиент">
+
+<Steps>
+
+1. Создаём директорию для клиента:
+
+    ```bash
+    mkdir -p /opt/certwardenclient/certs && cd /opt/certwardenclient && nano docker-compose.yml
+    ```
+
+    Вставляем следующее содержимое:
+
+    ```yaml title="docker-compose.yml" "pLZEc_QvSka8syfQtuTfArblalMKU6C6Ke1uIji0E5g" "https://certwarden.example.com" "example.com" "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo" "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+    services:
+        certwardenclient:
+          image: ghcr.io/gregtwallace/certwarden-client:latest
+          container_name: certwardenclient
+          restart: unless-stopped
+          ports:
+            - '127.0.0.1:5055:5055'
+          volumes:
+            - /var/run/docker.sock:/var/run/docker.sock
+            - /opt/certwardenclient/certs:/opt/certwarden/certs
+          environment:
+            TZ: "Europe/Moscow"
+            CW_CLIENT_FILE_UPDATE_TIME_START: "02:00"
+            CW_CLIENT_FILE_UPDATE_TIME_END: "03:00"
+            CW_CLIENT_FILE_UPDATE_DAYS_OF_WEEK: "Mon Tue Wed Thu Fri Sat Sun"
+            CW_CLIENT_RESTART_DOCKER_CONTAINER0: "remnawave-nginx"
+            CW_CLIENT_AES_KEY_BASE64: "pLZEc_QvSka8syfQtuTfArblalMKU6C6Ke1uIji0E5g"
+            CW_CLIENT_SERVER_ADDRESS: "https://certwarden.example.com"
+            CW_CLIENT_KEY_NAME: "example.com"
+            CW_CLIENT_KEY_APIKEY: "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+            CW_CLIENT_CERT_NAME: "example.com"
+            CW_CLIENT_CERT_APIKEY: "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+            CW_CLIENT_CERT_PATH: "/opt/certwarden/certs"
+            CW_CLIENT_KEY_PEM_FILENAME: "privkey.pem"
+            CW_CLIENT_CERTCHAIN_PEM_FILENAME: "fullchain.pem"
+          logging:
+            driver: 'json-file'
+            options:
+              max-size: '30m'
+              max-file: '5'
+    ```
+
+2. `CW_CLIENT_AES_KEY_BASE64` это ключ из раздела `Certificates` → `Post Processing` → `Client AES Key`. Нажмите кнопку `GENERATE`, чтобы получить его.
+
+3. `CW_CLIENT_SERVER_ADDRESS` это адрес сервера Cert Warden.
+
+4. `CW_CLIENT_KEY_NAME` и `CW_CLIENT_KEY_APIKEY` это название и API-ключ из раздела `Private Keys`.
+
+5. `CW_CLIENT_CERT_NAME` и `CW_CLIENT_CERT_APIKEY` это название и API-ключ из раздела `Certificates`.
+
+6. Запускаем клиент:
+
+    ```bash
+    cd /opt/certwardenclient && docker compose up -d && docker compose logs -f
+    ```
+
+7. В папке `/opt/certwardenclient/certs` должны появиться файлы `fullchain.pem` и `privkey.pem`.
+
+8. Монтируем их в `docker-compose.yml` ноды (её веб-сервер тоже называется `remnawave-nginx`):
+
+    ```bash
+    cd /opt/remnanode && nano docker-compose.yml
+    ```
+
+    ```yaml title="docker-compose.yml" "yourdomain.com"
+    volumes:
+      - /opt/certwardenclient/certs/fullchain.pem:/etc/nginx/ssl/yourdomain.com/fullchain.pem
+      - /opt/certwardenclient/certs/privkey.pem:/etc/nginx/ssl/yourdomain.com/privkey.pem
+    ```
+
+9. Перезапускаем nginx ноды:
+
+    ```bash
+    cd /opt/remnanode && docker compose down remnawave-nginx && docker compose up -d remnawave-nginx
+    ```
+
+</Steps>
+
+</TabItem>
+<TabItem label="Форк">
+
+<Steps>
+
+1. Создаём директорию для клиента:
+
+    ```bash
+    mkdir -p /opt/certwardenclient/certs && cd /opt/certwardenclient && nano docker-compose.yml
+    ```
+
+    Вставляем следующее содержимое:
+
+    ```yaml title="docker-compose.yml" "https://certwarden.example.com" "example.com" "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v" "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+    services:
+        certwardenclient:
+          image: ghcr.io/mishkatik/certwarden-client:latest
+          container_name: certwardenclient
+          restart: unless-stopped
+          volumes:
+            - /var/run/docker.sock:/var/run/docker.sock
+            - /opt/certwardenclient/certs:/opt/certwarden/certs
+          environment:
+            TZ: "Europe/Moscow"
+            CW_CLIENT_SERVER_ADDRESS: "https://certwarden.example.com"
+            CW_CLIENT_POLL_INTERVAL: "6h"
+            CW_CLIENT_0_CERT_NAME: "example.com"
+            CW_CLIENT_0_CERT_APIKEY: "MkYMf7eXO8aB9xiNKqwvNVcDGKJ0Dg6v"
+            CW_CLIENT_0_KEY_APIKEY: "0UkmZEZK7oieQ6hmz9Fta2obMMZRjAuo"
+            CW_CLIENT_0_FILE_UPDATE_TIME_START: "02:00"
+            CW_CLIENT_0_FILE_UPDATE_TIME_END: "03:00"
+            CW_CLIENT_0_FILE_UPDATE_DAYS_OF_WEEK: "Mon Tue Wed Thu Fri Sat Sun"
+            CW_CLIENT_0_RESTART_DOCKER_CONTAINER0: "remnawave-nginx"
+            CW_CLIENT_0_CERT_PATH: "/opt/certwarden/certs"
+            CW_CLIENT_0_KEY_PEM_FILENAME: "privkey.pem"
+            CW_CLIENT_0_CERTCHAIN_PEM_FILENAME: "fullchain.pem"
+          logging:
+            driver: 'json-file'
+            options:
+              max-size: '30m'
+              max-file: '5'
+    ```
+
+2. Переменные заполняем так же, как на сервере панели: `CW_CLIENT_SERVER_ADDRESS` это адрес сервера Cert Warden, `CW_CLIENT_0_CERT_NAME` и `CW_CLIENT_0_CERT_APIKEY` берём из раздела `Certificates`, `CW_CLIENT_0_KEY_APIKEY` из раздела `Private Keys`. Если нода получает другой сертификат, у него в `Post Processing` → `Client` тоже должно быть пусто.
+
+3. Запускаем клиент:
+
+    ```bash
+    cd /opt/certwardenclient && docker compose up -d && docker compose logs -f
+    ```
+
+4. В папке `/opt/certwardenclient/certs` должны появиться файлы `fullchain.pem` и `privkey.pem`.
+
+5. Монтируем их в `docker-compose.yml` ноды (её веб-сервер тоже называется `remnawave-nginx`):
+
+    ```bash
+    cd /opt/remnanode && nano docker-compose.yml
+    ```
+
+    ```yaml title="docker-compose.yml" "yourdomain.com"
+    volumes:
+      - /opt/certwardenclient/certs/fullchain.pem:/etc/nginx/ssl/yourdomain.com/fullchain.pem
+      - /opt/certwardenclient/certs/privkey.pem:/etc/nginx/ssl/yourdomain.com/privkey.pem
+    ```
+
+6. Перезапускаем nginx ноды:
+
+    ```bash
+    cd /opt/remnanode && docker compose down remnawave-nginx && docker compose up -d remnawave-nginx
+    ```
+
+</Steps>
+
+</TabItem>
+</Tabs>
+
+## Закрываем доступ к Cert Warden с помощью NetBird
+
+:::note
+Если хотите закрыть доступ к Cert Warden с помощью NetBird, следуйте этим шагам.
+:::
+
+<Steps>
+
+1. Добавляем сервер Cert Warden в NetBird. Как его установить, написано [здесь](../netbird).
+
+2. В панели управления DNS для домена `certwarden.yourdomain.com` указываем IP-адрес сервера Cert Warden в сети NetBird.
+
+      ![Cert Warden Cloudflare](https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/docs/src/assets/en/certwarden/certwarden_ip_netbird.png)
+
+3. Теперь, чтобы попасть на страницу Cert Warden, нужно подключиться к вашей сети NetBird через [приложение](https://docs.netbird.io/how-to/installation).
+
+</Steps>
+
+:::caution[Клиенты тоже должны быть в сети NetBird]
+Клиент Cert Warden сам обращается к серверу по домену `certwarden.yourdomain.com`. Когда домен указывает на IP в сети NetBird, каждый сервер с клиентом тоже должен быть подключён к NetBird, иначе клиент не сможет забрать сертификат.
+:::
+

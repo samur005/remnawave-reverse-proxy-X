@@ -1,0 +1,196 @@
+---
+title: Node only
+description: 'Installing the RemnaWave node on a separate server: what the installer asks and what it prints at the end.'
+---
+
+import { Steps, LinkButton } from '@astrojs/starlight/components';
+import Terminal from '../../../components/Terminal.astro';
+import { APP_VERSION } from '../../../components/version';
+
+## Running the script
+
+:::danger[Important]
+The script must be run as **root**, and on the server that will host the RemnaWave node.
+:::
+
+Run this command on your server:
+
+```bash
+bash <(curl -Ls https://raw.githubusercontent.com/eGamesAPI/remnawave-reverse-proxy/refs/heads/main/install_remnawave.sh)
+```
+
+:::danger[If GitHub is unreachable]
+Run the installer from the jsDelivr mirror:
+
+```bash
+bash <(curl -Ls https://cdn.jsdelivr.net/gh/eGamesAPI/remnawave-reverse-proxy@main/install_remnawave.sh)
+```
+:::
+
+## Installing the node
+
+### What the installer does
+
+1. **Checks the server before starting**: the node is not installed yet, port 443 is free.
+2. **Asks for three things**: the node's selfsteal domain (the address from its card in the panel), the panel's IP address and the node's Secret Key, pasted as a multi-line block and confirmed.
+3. **Issues a certificate** for the node domain (DNS API, ACME or your own) and sets up renewal.
+4. **Deploys the services into `/opt/remnanode`**: the `remnanode` node container and nginx behind a Unix socket, the same scheme as the panel's: Xray owns 443 and hands traffic to nginx over the socket.
+5. **Opens port 2222 in the firewall for the panel's IP only**: the panel can reach the node, everyone else cannot.
+6. **Installs the camouflage site**: a random template of an ordinary website on the node's domain.
+7. **Starts and verifies**: checks `https://domain` up to 5 times with a 15-second pause until the node answers.
+
+### Step-by-step installation
+
+<Steps>
+
+1. Select `Install Remnawave X Components`
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'REMNAWAVE REVERSE-PROXY by eGames' },
+      { kind: 'dim', text: `Version: ${APP_VERSION}` },
+      { kind: 'dim', text: 'Wiki: https://wiki.egam.es/' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Install Remnawave X Components', pick: true },
+      { kind: 'item', num: '2.', text: 'Reinstall Panel and Components' },
+      { kind: 'item', num: '3.', text: 'Manage Panel and Components' },
+      { kind: 'plain' },
+      { kind: 'item', num: '4.', text: 'Node extensions (templates, plugins, core)' },
+      { kind: 'item', num: '5.', text: 'Subscriptions: rules and page' },
+      { kind: 'plain' },
+      { kind: 'item', num: '6.', text: 'WARP Native' },
+      { kind: 'item', num: '7.', text: 'Backup and restore' },
+      { kind: 'plain' },
+      { kind: 'item', num: '8.', text: 'Xray Checker — subscription monitoring' },
+      { kind: 'item', num: '9.', text: 'NetBird: overlay network for nodes and panel' },
+      { kind: 'plain' },
+      { kind: 'item', num: '10.', text: 'Manage IPv6' },
+      { kind: 'item', num: '11.', text: 'Manage certificates domain' },
+      { kind: 'plain' },
+      { kind: 'item', num: '12.', text: 'Check for updates script' },
+      { kind: 'item', num: '13.', text: 'Remove script' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'dim', text: '- Quick start: remnawave_reverse (or rr)' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-13):' },
+    ]} />
+
+2. Then select `Install only the node`
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Install Remnawave X Components' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Install panel and node on one server' },
+      { kind: 'item', num: '2.', text: 'Install panel and subscription page' },
+      { kind: 'item', num: '3.', text: 'Add node to panel' },
+      { kind: 'item', num: '4.', text: 'Install only the node', pick: true },
+      { kind: 'item', num: '5.', text: 'Install only the panel' },
+      { kind: 'item', num: '6.', text: 'Install only the subscription page' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-6):' },
+    ]} />
+
+3. Select the web server for the node
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Select web server:' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Nginx' },
+      { kind: 'item', num: '2.', text: 'Caddy' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-2):' },
+    ]} />
+
+4. Open the panel, go to `Nodes` → `Manage`, select the node and find the `Secret Key` (SECRET_KEY) field. Copy the key with the copy icon.
+
+5. Answer the installer's questions: the node's selfsteal domain, the panel's IP address, then paste the copied Secret Key (press Enter twice after pasting)
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'plain', text: "Enter the node's selfsteal domain (the address from its card in the panel): ", answer: 'node.example.com' },
+      { kind: 'plain', text: 'Enter the IP address of the panel to establish a connection between the panel and the node: ', answer: '203.0.113.10' },
+      { kind: 'plain', text: 'Enter the node Secret Key from the node edit card (paste the content and press Enter twice):' },
+      { kind: 'step', text: 'Are you sure the certificate is correct? (y/n): ', answer: 'y' },
+    ]} />
+
+    :::danger[Important]
+    Do not forget to add the DNS record for your domain.
+    :::
+
+6. Select the certificate generation method for the node domain:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Select certificate generation method for all domains:' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Cloudflare DNS API' },
+      { kind: 'dim', text: '    Wildcard, DNS records are created automatically via an API key' },
+      { kind: 'item', num: '2.', text: 'Gcore DNS API' },
+      { kind: 'dim', text: '    Wildcard, DNS records are created automatically via an API key' },
+      { kind: 'item', num: '3.', text: 'Bunny.net DNS API' },
+      { kind: 'dim', text: '    Wildcard, DNS records are created automatically via an API key' },
+      { kind: 'plain' },
+      { kind: 'item', num: '4.', text: 'ACME HTTP-01' },
+      { kind: 'dim', text: '    No API key, one domain per certificate' },
+      { kind: 'plain' },
+      { kind: 'item', num: '5.', text: 'Install your own certificate' },
+      { kind: 'dim', text: '    Upload your own fullchain.pem and privkey.pem' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-5):' },
+    ]} />
+
+7. If you chose Let's Encrypt, enter the email for certificate notifications, or just press Enter to skip
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'input', text: "Enter your Let's Encrypt email (or press Enter to skip):" },
+    ]} />
+
+8. From here the script works on its own: it writes the services into `/opt/remnanode`, opens port 2222 for the panel's IP only, installs the camouflage site and starts the node
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'step', text: 'Installing node' },
+      { kind: 'step', text: 'Starting node' },
+      { kind: 'step', text: 'Please wait...' },
+      { kind: 'step', text: 'Checking node connection for node.example.com...' },
+      { kind: 'step', text: 'Attempt 1 of 5...' },
+      { kind: 'plain' },
+      { kind: 'ok', text: '[ ✓ ] Node successfully launched!' },
+    ]} />
+
+    Check that the node glows green in the panel's Nodes section and that its domain opens the camouflage site in a browser.
+
+</Steps>
+
+## Updating the script
+
+Make sure the script is up to date before you do anything else with it.
+
+1. Open the script menu with the `remnawave_reverse` command (or the short alias `rr`) and select item `12`, `Check for updates script`. When an update is already found, the item lights up red and reads `Update script`:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'REMNAWAVE REVERSE-PROXY by eGames' },
+      { kind: 'dim', text: `Version: ${APP_VERSION} `, warn: 'script update available' },
+      { kind: 'dim', text: '…' },
+      { kind: 'item', num: '9.', text: 'NetBird: overlay network for nodes and panel' },
+      { kind: 'item', num: '13.', text: 'Update script', pick: true },
+      { kind: 'item', num: '13.', text: 'Remove script' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-13):' },
+    ]} />
+
+2. What changed in each version is on the releases page:
+
+<div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem', textAlign: 'center' }}>
+    <LinkButton
+        href="https://github.com/eGamesAPI/remnawave-reverse-proxy/releases/latest"
+        icon="github"
+        iconPlacement="start"
+    >
+        View the latest release
+    </LinkButton>
+</div>

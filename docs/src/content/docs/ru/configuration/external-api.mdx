@@ -1,0 +1,261 @@
+---
+title: Внешний доступ к API
+description: 'Как открыть API панели Remnawave X наружу через nginx и проходить cookie-защиту, TinyAuth или Caddy MFA из внешних клиентов.'
+---
+
+import { Steps, Tabs, TabItem } from '@astrojs/starlight/components';
+
+Панель Remnawave X умеет отдавать свой API внешним клиентам: ботам, панелям управления, статистике. По умолчанию скрипт прячет всё за cookie-защитой или страницей входа, поэтому наружу выходит только то, что вы откроете сами: один `location` в nginx.conf, а дальше любой запрос проходит ту же защиту, что и браузер, плюс токен панели (`Настройки → API-токены`).
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Шаг 1. Публичный путь
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Маршрут <code style="font-family:var(--sl-font-mono);font-size:.92em">/api/</code> в nginx.conf или Caddyfile: API открывается наружу, токен панели остаётся.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Шаг 2. Ваш способ входа
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Кука, страница входа TinyAuth или ключ Caddy: что выбрано при установке панели.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Токен везде
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        <code style="font-family:var(--sl-font-mono);font-size:.92em">Authorization: Bearer …</code> отправляется в каждом запросе независимо от способа входа.
+      </div>
+    </div>
+  </div>
+</div>
+
+## Открытие API наружу
+
+<Tabs>
+<TabItem label="Nginx">
+
+Блок одинаков для всех вариантов установки («только панель» и «панель + нода»).
+
+<Steps>
+
+1. Откройте конфигурацию nginx:
+
+    ```bash
+    nano /opt/remnawave/nginx.conf
+    ```
+
+2. В блок сервера с доменом панели (`server_name panel.example.com;`) добавьте `location`: он выводит `/api/` из-под проверки cookie и отдаёт запросы напрямую панели:
+
+    ```nginx title="nginx.conf"
+    location ^~ /api/ {
+        proxy_http_version 1.1;
+        proxy_pass http://remnawave;
+        proxy_set_header Host $host;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Forwarded-Port $server_port;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+    }
+    ```
+
+3. Перезапустите веб-сервер, чтобы конфигурация применилась:
+
+    ```bash
+    cd /opt/remnawave && docker compose restart remnawave-nginx
+    ```
+
+4. Проверьте доступность снаружи (запрос без токена должен вернуть ошибку авторизации, а не таймаут):
+
+    ```bash "panel.example.com"
+    curl -i https://panel.example.com/api/nodes
+    ```
+
+</Steps>
+
+</TabItem>
+<TabItem label="Caddy">
+
+Caddy ставится в двух видах, и API в них устроен по-разному.
+
+**Портал с MFA (caddy-with-auth).** Ничего добавлять не нужно: маршрут `route /api/*` уже открыт в Caddyfile из коробки. API защищён собственным токеном, вход в панель остаётся за порталом, а для программных клиентов есть ключ `X-Api-Key` (способ «Портал с MFA» ниже).
+
+**Cookie-защита.** API закрыт вместе с панелью: запрос без куки упирается в `abort`. Чтобы открыть его, добавьте отдельный маршрут.
+
+<Steps>
+
+1. Откройте Caddyfile:
+
+    ```bash
+    nano /opt/remnawave/Caddyfile
+    ```
+
+2. Внутри блока `https://{$PANEL_DOMAIN}` добавьте маршрут в начало, до матчеров `@has_token_param` и `@unauthorized`:
+
+    ```caddyfile title="Caddyfile"
+    route /api/* {
+        reverse_proxy {$BACKEND_URL} {
+            header_up X-Real-IP {remote}
+            header_up Host {host}
+        }
+    }
+    ```
+
+3. Перезапустите Caddy:
+
+    ```bash
+    cd /opt/remnawave && docker compose restart remnawave-caddy
+    ```
+
+4. Проверьте доступность снаружи (запрос без токена должен вернуть ошибку авторизации, а не таймаут):
+
+    ```bash "panel.example.com"
+    curl -i https://panel.example.com/api/nodes
+    ```
+
+</Steps>
+
+</TabItem>
+</Tabs>
+
+:::danger[Важно]
+В Remnawave X 3.x переключателя `IS_DOCS_ENABLED` больше нет: документация API живёт за `/api/backend-tools` и закрыта кукой, подписанной `APP_SECRET`. Если не хотите отдавать её наружу, закройте этот путь на реверс-прокси.
+:::
+
+## Прохождение защиты
+
+Дальше всё зависит от способа защиты панели, выбранного при установке. Токен панели (`Authorization: Bearer …`) отправляется в каждом запросе поверх любого из вариантов.
+
+<Tabs>
+<TabItem label="Cookie-защита">
+
+### Получение cookie
+
+Скрипт генерирует случайную пару `ИМЯ=ЗНАЧЕНИЕ`. Откройте `nginx.conf` и найдите строку `map $http_cookie $auth_cookie`, ваши данные это значение после `~*`:
+
+```nginx
+map $http_cookie $auth_cookie {
+    default 0;
+    "~*zIdejKtN=MWbLrRzx" 1;
+}
+```
+
+Здесь кука `zIdejKtN=MWbLrRzx`.
+
+### Отправка cookie в заголовке
+
+На примере HTTP-клиента `httpx` и записи `COOKIES` в `.env` вашего проекта:
+
+```json title=".env"
+COOKIES={"zIdejKtN":"MWbLrRzx"}
+```
+
+```python
+token = os.getenv("API_TOKEN", "")
+base_url = os.getenv("REMNAWAVE_BASE_URL", "")
+cookies = json.loads(os.getenv("COOKIES", "{}"))
+
+async def get_all_nodes():
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token
+    }
+
+    async with httpx.AsyncClient(cookies=cookies) as async_client:
+        response = await async_client.get(f"{base_url}/api/nodes", headers=headers)
+
+    return response.json()
+```
+
+Быстрая проверка curl:
+
+```bash "panel.example.com"
+curl -b "zIdejKtN=MWbLrRzx" -H "Authorization: Bearer <токен>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+<TabItem label="Страница входа (TinyAuth, Nginx)">
+
+Данные для входа передаются в отдельном заголовке `X-Api-Key`, а `Authorization` с токеном панели доходит до API нетронутым, оба заголовка отправляются в одном запросе.
+
+В `X-Api-Key` передаются данные для входа TinyAuth в формате `Basic base64(логин:пароль)`. Собрать пару:
+
+```bash
+printf '%s' 'логин:пароль' | base64
+# dXNlcm5hbWU6cGFzc3dvcmQ=
+```
+
+:::caution[Частая ошибка]
+Пишите именно `printf '%s' 'логин:пароль'`, с форматом первым аргументом. Без него команда `printf 'логин:пароль'` воспринимает строку как формат: символы `%` в пароле превращаются в спецификаторы, и на выходе получается мусорный base64.
+:::
+
+Итоговые заголовки запроса:
+
+```json
+{
+    "Authorization": "Bearer <токен панели>",
+    "X-Api-Key": "Basic dXNlcm5hbWU6cGFzc3dvcmQ="
+}
+```
+
+Быстрая проверка curl:
+
+```bash "panel.example.com"
+curl -H "X-Api-Key: Basic dXNlcm5hbWU6cGFzc3dvcmQ=" -H "Authorization: Bearer <токен>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+<TabItem label="Портал с MFA (Caddy)">
+
+Ключ создаётся на самой странице входа: `https://<домен панели>/r/settings/apikeys` (ссылка «API Keys»). Отправляется как есть, без обёртки Basic:
+
+```json
+{
+    "Authorization": "Bearer <токен панели>",
+    "X-Api-Key": "<ключ со страницы входа>"
+}
+```
+
+Быстрая проверка curl:
+
+```bash "panel.example.com"
+curl -H "X-Api-Key: <ключ со страницы входа>" -H "Authorization: Bearer <токен>" https://panel.example.com/api/nodes
+```
+
+</TabItem>
+</Tabs>
+
+## Отдельная страница подписки
+
+Установка «только страница подписки» спрашивает способ защиты панели и подставляет всё сама: при TinyAuth достаточно ввести логин и пароль страницы входа: base64-пару установщик собирает самостоятельно.
+
+| Защита панели | Что спрашивает инсталлер | Переменная в compose страницы подписки |
+|---|---|---|
+| Cookie-защита | кука `ИМЯ=ЗНАЧЕНИЕ` | `EGAMES_COOKIE=ИМЯ=ЗНАЧЕНИЕ` |
+| Страница входа (TinyAuth) | логин и пароль | `CADDY_AUTH_API_TOKEN=Basic base64(...)` |
+| Caddy с MFA | ключ со страницы входа | `CADDY_AUTH_API_TOKEN=<ключ>` |
+
+:::note[Важно]
+Ключи и данные для входа в `X-Api-Key` дают доступ к панели: при смене пароля страницы входа или переустановке панели не забудьте обновить их у всех клиентов, включая compose страницы подписки.
+:::

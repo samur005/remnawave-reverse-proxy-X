@@ -1,0 +1,242 @@
+---
+title: Warp Native
+description: 'Installing and configuring Warp Native: the module menu, adding and removing WARP settings from node configurations.'
+---
+
+import { Code } from '@astrojs/starlight/components';
+import { Steps } from '@astrojs/starlight/components';
+import Terminal from '../../../components/Terminal.astro';
+import WarpDiagram from '../../../components/WarpDiagram.astro';
+
+`Cloudflare Warp Native` is a way to use the Cloudflare Warp service over WireGuard in `native` mode: a direct WireGuard setup with no dependency on the official Cloudflare client (the 1.1.1.1 app or warp-cli). In wgcf terms, it means a generated WireGuard profile connected to the Cloudflare Warp infrastructure, usable in any WireGuard-compatible client.
+
+The module builds on two open-source projects:
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        WARP Native
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Install and uninstall scripts: bring WARP up on the node server as a regular WireGuard interface.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Mode</span><span style="opacity:.92">native, no Cloudflare client</span>
+          <span style="opacity:.55;white-space:nowrap">Traffic</span><span style="opacity:.92">only the selected domains</span>
+          <span style="opacity:.55;white-space:nowrap">Verification</span><span style="opacity:.92">checksums from two sources</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(0,229,160,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(0,229,160,.95), rgba(0,229,160,.12) 55%, rgba(0,229,160,.55));box-shadow:0 0 14px rgba(0,229,160,.3);flex:none;display:inline-block">
+          <img src="https://github.com/distillium.png" alt="distillium" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/distillium" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">distillium</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@distillium</span>
+          </div>
+          <a href="https://github.com/distillium/warp-native" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(0,229,160,.35);background:rgba(0,229,160,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(0,229,160,.16);flex:none">↗</span>
+            warp-native
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(88,166,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(88,166,255,.16), transparent 55%), rgba(88,166,255,.04);box-shadow:0 12px 32px -20px rgba(88,166,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(88,166,255,.9), rgba(88,166,255,0) 75%)"></div>
+    <div style="display:flex;flex-direction:column;flex:1;padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#58a6ff;box-shadow:0 0 8px rgba(88,166,255,.7);flex:none"></span>
+        wgcf
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        The profile generator: creates a free WARP account and turns it into a ready WireGuard config.
+      </div>
+      <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <div style="font-size:.8em;display:grid;grid-template-columns:auto 1fr;gap:.22rem .9rem;align-items:baseline">
+          <span style="opacity:.55;white-space:nowrap">Role</span><span style="opacity:.92">the WARP profile for the interface</span>
+          <span style="opacity:.55;white-space:nowrap">Account</span><span style="opacity:.92">created automatically</span>
+          <span style="opacity:.55;white-space:nowrap">Format</span><span style="opacity:.92">a standard WireGuard config</span>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:.7rem;margin-top:auto;padding-top:.75rem;border-top:1px solid rgba(88,166,255,.16)">
+        <span style="width:38px;height:38px;padding:2.5px;box-sizing:border-box;border-radius:50%;background:linear-gradient(135deg, rgba(88,166,255,.95), rgba(88,166,255,.12) 55%, rgba(88,166,255,.55));box-shadow:0 0 14px rgba(88,166,255,.3);flex:none;display:inline-block">
+          <img src="https://github.com/ViRb3.png" alt="ViRb3" width="33" height="33" loading="lazy" style="width:100%;height:100%;border-radius:50%;display:block;background:#0e1a14" />
+        </span>
+        <div style="min-width:0">
+          <div style="display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap">
+            <a href="https://github.com/ViRb3" style="color:inherit;font-weight:650;font-size:.95em;text-decoration:none">ViRb3</a>
+            <span style="font-size:.75em;opacity:.55;font-family:var(--sl-font-mono)">@ViRb3</span>
+          </div>
+          <a href="https://github.com/ViRb3/wgcf" style="display:inline-flex;align-items:center;gap:.45rem;margin-top:.32rem;padding:.22rem .6rem .22rem .26rem;border-radius:8px;border:1px solid rgba(88,166,255,.35);background:rgba(88,166,255,.07);font-family:var(--sl-font-mono);font-size:.75em;color:inherit;text-decoration:none;white-space:nowrap">
+            <span style="display:inline-flex;align-items:center;justify-content:center;width:19px;height:19px;border-radius:5px;background:rgba(88,166,255,.16);flex:none">↗</span>
+            wgcf
+          </a>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+## What is Cloudflare Warp?
+
+`Cloudflare Warp` is a service that routes user traffic through Cloudflare servers, providing:
+
+- Security: traffic encryption to protect the data.
+- Privacy: hiding the user's IP address.
+- Optimization: routing through Cloudflare's global network for better speed and reliability.
+
+## How it works
+
+<WarpDiagram lang="en" />
+
+From the panel server the module adds the `warp-out` outbound and a routing rule with the selected domains to the node's configuration profile. The node sends only those domains through the `warp` interface, everything else goes direct, and websites see a Cloudflare address instead of the server's own.
+
+## The module menu
+
+The `WARP Native by distillium` item in the script's main menu opens four actions:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'WARP Native' },
+  { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/warp-native' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Install WARP Native' },
+  { kind: 'item', num: '2.', text: 'Uninstall WARP Native' },
+  { kind: 'plain' },
+  { kind: 'item', num: '3.', text: 'Add WARP-configuration to node configuration' },
+  { kind: 'item', num: '4.', text: 'Remove WARP-configuration from node configuration' },
+  { kind: 'plain' },
+  { kind: 'item', num: '0.', text: 'Exit' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action (0-4):' },
+]} />
+
+If there is no node on the server, the install starts with the red warning "Node RemnaWave not found. First install the node.".
+
+### Installing WARP Native
+
+:::danger[Important]
+WARP Native is installed only on a server that runs a RemnaWave node.
+:::
+
+<Steps>
+
+1. Select `Install WARP Native`
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'WARP Native' },
+      { kind: 'dim', text: ' Details in the wiki: https://wiki.egam.es/configuration/warp-native' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Install WARP Native', pick: true },
+      { kind: 'item', num: '2.', text: 'Uninstall WARP Native' },
+      { kind: 'plain' },
+      { kind: 'item', num: '3.', text: 'Add WARP-configuration to node configuration' },
+      { kind: 'item', num: '4.', text: 'Remove WARP-configuration from node configuration' },
+      { kind: 'plain' },
+      { kind: 'item', num: '0.', text: 'Exit' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action (0-4):' },
+    ]} />
+
+2. The script downloads and runs the wgcf installer: before running, it is verified against checksums from two independent sources; on a mismatch the run is cancelled.
+
+</Steps>
+
+### Adding WARP settings
+
+:::danger[Important]
+Run only on the server with the RemnaWave panel installed.
+:::
+
+<Steps>
+
+1. Select `Add WARP-configuration to node configuration` and confirm you are on the panel server:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'WARP Native' },
+      { kind: 'plain' },
+      { kind: 'item', num: '3.', text: 'Add WARP-configuration to node configuration', pick: true },
+      { kind: 'plain' },
+      { kind: 'err', text: 'Are you sure you are on the server with the installed panel?' },
+      { kind: 'plain', text: 'Adding WARP-configuration should only be done on the server where the panel is installed, not on the node server' },
+      { kind: 'input', text: '(y/n): ', answer: 'y' },
+    ]} />
+
+2. Then pick which node gets the WARP settings:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'title', text: 'Select node to add WARP-configuration?' },
+      { kind: 'plain' },
+      { kind: 'item', num: '1.', text: 'Default-Profile ', warn: '(de-fra-01)' },
+      { kind: 'item', num: '2.', text: 'StealConfig ', warn: '(nl-ams-02)' },
+      { kind: 'plain' },
+      { kind: 'input', text: 'Select action:' },
+    ]} />
+
+3. The module adds the blocks to the node's configuration profile and answers:
+
+    <Terminal title="root@server: ~" lines={[
+      { kind: 'ok', text: 'Configuration successfully updated!' },
+    ]} />
+
+</Steps>
+
+If WARP is already configured, the module warns: "warp-out already exists in outbounds." Nothing is duplicated.
+
+The following blocks are added to your node's configuration profile section:
+
+export const exampleCode = `{
+  "tag": "warp-out",
+  "protocol": "freedom",
+  "settings": {
+    "domainStrategy": "UseIP"
+  },
+  "streamSettings": {
+    "sockopt": {
+      "interface": "warp",
+      "tcpFastOpen": true
+    }
+  }
+}`;
+export const fileName = 'outbound';
+
+<Code code={exampleCode} lang="json" title={fileName} />
+
+The highlighted domains will be sent through WARP; replace them with your own.
+
+export const fileName2 = 'routing rule';
+export const highlights = ['whoer.net', 'browserleaks.com', '2ip.io', '2ip.ru'];
+export const exampleCode2 = `{
+  "type": "field",
+  "domain": [
+    "whoer.net",
+    "browserleaks.com",
+    "2ip.io",
+    "2ip.ru"
+  ],
+  "outboundTag": "warp-out"
+}`;
+
+<Code code={exampleCode2} lang="json" title={fileName2} mark={highlights} />
+
+### Removing WARP settings
+
+The `Remove WARP-configuration from node configuration` item asks for the same node and takes the additions out:
+
+<Terminal title="root@server: ~" lines={[
+  { kind: 'title', text: 'Select node to remove WARP-configuration?' },
+  { kind: 'plain' },
+  { kind: 'item', num: '1.', text: 'Default-Profile ', warn: '(de-fra-01)' },
+  { kind: 'plain' },
+  { kind: 'input', text: 'Select action:' },
+  { kind: 'plain' },
+  { kind: 'ok', text: 'Removed warp-out from outbounds' },
+  { kind: 'ok', text: 'Removed warp rule from routing rules' },
+]} />
+
+If the profile has no blocks left, the module says so directly: "warp-out not found in outbounds". The WireGuard interface itself is removed by the `Uninstall WARP Native` item, after which the module answers "WARP deleted successfully".

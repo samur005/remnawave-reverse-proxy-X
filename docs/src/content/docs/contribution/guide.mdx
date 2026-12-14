@@ -1,0 +1,154 @@
+---
+title: Contribution Guide
+description: How to contribute to the Remnawave X Reverse-proxy project
+---
+
+import { Steps, LinkButton, FileTree } from '@astrojs/starlight/components';
+
+The wiki lives in the repository's `docs` folder and is built with Astro Starlight. Below is the whole path from a fresh server to a submitted pull request.
+
+<div class="not-content" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:1.1rem;margin:1.2rem 0 0">
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(0,229,160,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(0,229,160,.14), transparent 55%), rgba(0,229,160,.04);box-shadow:0 12px 32px -20px rgba(0,229,160,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(0,229,160,.9), rgba(0,229,160,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#00e5a0;box-shadow:0 0 8px rgba(0,229,160,.7);flex:none"></span>
+        Step 1. Environment
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Node.js with npm and git. Everything installs from the official sites.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(57,197,207,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(57,197,207,.14), transparent 55%), rgba(57,197,207,.04);box-shadow:0 12px 32px -20px rgba(57,197,207,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(57,197,207,.9), rgba(57,197,207,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#39c5cf;box-shadow:0 0 8px rgba(57,197,207,.7);flex:none"></span>
+        Step 2. Local run
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Clone, install, and a dev server on <code style="font-family:var(--sl-font-mono);font-size:.92em">localhost:4321</code> with hot reload.
+      </div>
+    </div>
+  </div>
+  <div style="display:flex;flex-direction:column;overflow:hidden;border:1px solid rgba(188,140,255,.3);border-radius:16px;background:radial-gradient(130% 150% at 0% 0%, rgba(188,140,255,.14), transparent 55%), rgba(188,140,255,.04);box-shadow:0 12px 32px -20px rgba(188,140,255,.5)">
+    <div style="height:3px;background:linear-gradient(90deg, rgba(188,140,255,.9), rgba(188,140,255,0) 75%)"></div>
+    <div style="padding:1rem 1.2rem 1.15rem">
+      <div style="display:flex;align-items:center;gap:.55rem;font-weight:700;font-size:1.04em">
+        <span style="width:9px;height:9px;border-radius:50%;background:#bc8cff;box-shadow:0 0 8px rgba(188,140,255,.7);flex:none"></span>
+        Step 3. Edits and PR
+      </div>
+      <div style="font-size:.87em;line-height:1.62;opacity:.88;margin-top:.55rem">
+        Branch, commit, push, and a pull request. Russian pages sit next to the English ones.
+      </div>
+    </div>
+  </div>
+</div>
+
+## Installing Node.js and git
+
+Node.js with npm are needed to build the documentation: download them from the [official Node.js website](https://nodejs.org/en/download/). Git installation instructions live on [git-scm.com](https://git-scm.com/book/en/v2/Getting-Started-Installing-Git).
+
+## Cloning and running
+
+<Steps>
+
+1. Clone the repository:
+
+    ```bash
+    git clone https://github.com/eGamesAPI/remnawave-reverse-proxy
+    ```
+
+2. Go to the documentation directory and install the dependencies:
+
+    ```bash
+    cd remnawave-reverse-proxy/docs
+    npm install
+    ```
+
+3. Start the dev server:
+
+    ```bash
+    npm run dev
+    ```
+
+    The documentation opens at `http://localhost:4321`; changes are picked up on the fly.
+
+</Steps>
+
+## Where everything lives
+
+English pages live in `src/content/docs/`, Russian ones in `src/content/docs/ru/` under the same paths. When editing a page, check its counterpart in the other language.
+
+<FileTree>
+
+- **docs** documentation root directory
+    - public/
+    - src
+        - assets/
+            - en/
+            - ru/
+        - components/
+        - **content/docs** root (en) documentation files
+            - index.mdx
+            - **ru/** Russian pages, same paths
+                - index.mdx
+        - styles/
+        - content.config.ts
+- astro.config.mjs
+- package.json
+- tsconfig.json
+
+</FileTree>
+
+Starlight looks for `.md` and `.mdx` files in `src/content/docs/`: every file becomes a page at its own path. Images go into `src/assets/` and are embedded with a relative link; static files like favicons live in `public/`.
+
+## Commands
+
+All commands run from the `docs` directory:
+
+| Command                   | Action                                           |
+| :------------------------ | :----------------------------------------------- |
+| `npm install`             | Installs dependencies                            |
+| `npm run dev`             | Starts a local server at `localhost:4321`        |
+| `npm run build`           | Builds the site into `./dist/`                   |
+| `npm run preview`         | Shows the build locally before deploying         |
+| `npm run astro ...`       | Runs CLI commands, for example `astro check`     |
+
+## Sending changes
+
+<Steps>
+
+1. Create a branch for your change:
+
+    ```bash
+    git checkout -b my-change
+    ```
+
+2. Make the changes and commit them:
+
+    ```bash
+    git add . && git commit -m "docs: my change"
+    ```
+
+3. Push the branch and open a pull request in the [repository](https://github.com/eGamesAPI/remnawave-reverse-proxy/pulls):
+
+    ```bash
+    git push -u origin my-change
+    ```
+
+</Steps>
+
+After review we will merge the change, and it will appear on [wiki.egam.es](https://wiki.egam.es). Questions are welcome in the [Telegram chat](https://t.me/remnawave_reverse).
+
+[![Built with Starlight](https://astro.badg.es/v2/built-with-starlight/tiny.svg)](https://starlight.astro.build)
+
+<div class="not-content" style="display:flex;flex-wrap:wrap;justify-content:center;gap:0.6rem;margin:1rem 0">
+  <LinkButton href="https://starlight.astro.build" icon="open-book" iconPlacement="start">
+    Starlight documentation
+  </LinkButton>
+  <LinkButton href="https://t.me/remnawave_reverse" icon="telegram" iconPlacement="start">
+    Telegram chat
+  </LinkButton>
+</div>
