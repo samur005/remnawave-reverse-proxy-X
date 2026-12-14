@@ -2,8 +2,9 @@
 # Module: Install Panel + Node
 
 install_panel_node_nginx() {
-    command -v load_edition_module >/dev/null 2>&1 && load_edition_module
-    prompt_remn_edition
+    load_edition_module || return 1
+    prompt_remn_edition || return 1
+    prepare_remn_panel_assets || return 1
 
     load_selfsteal_templates_module
 
@@ -225,6 +226,7 @@ services:
     <<: [*common, *logging, *env, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
+${RWX_PALETTE_MOUNT}
     ports:
       - '127.0.0.1:3000:\${APP_PORT:-3000}'
       - '127.0.0.1:3001:\${METRICS_PORT:-3001}'
@@ -282,7 +284,7 @@ installation() {
     sleep 1
 
     declare -A unique_domains
-    install_panel_node_nginx
+    install_panel_node_nginx || return 1
 
     declare -A domains_to_check
     domains_to_check["$PANEL_DOMAIN"]=1

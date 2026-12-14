@@ -2,8 +2,9 @@
 # Module: Install Panel
 
 install_panel_caddy() {
-    command -v load_edition_module >/dev/null 2>&1 && load_edition_module
-    prompt_remn_edition
+    load_edition_module || return 1
+    prompt_remn_edition || return 1
+    prepare_remn_panel_assets || return 1
     mkdir -p /opt/remnawave && cd /opt/remnawave
 
     reading "${LANG[ENTER_PANEL_DOMAIN]}" PANEL_DOMAIN
@@ -218,6 +219,7 @@ services:
     <<: [*common, *logging, *env, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
+${RWX_PALETTE_MOUNT}
     ports:
       - '127.0.0.1:3000:\${APP_PORT:-3000}'
       - '127.0.0.1:3001:\${METRICS_PORT:-3001}'
@@ -502,7 +504,7 @@ EOL
 installation_panel_caddy() {
     check_panel_not_running
     check_port_443_free
-    install_panel_caddy
+    install_panel_caddy || return 1
 	
     echo -e "${COLOR_YELLOW}${LANG[STARTING_PANEL]}${COLOR_RESET}"
     sleep 1

@@ -2,8 +2,9 @@
 # Module: Install Panel + Node
 
 install_panel_node_caddy() {
-    command -v load_edition_module >/dev/null 2>&1 && load_edition_module
-    prompt_remn_edition
+    load_edition_module || return 1
+    prompt_remn_edition || return 1
+    prepare_remn_panel_assets || return 1
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
@@ -227,6 +228,7 @@ services:
     <<: [*common, *logging, *env, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
+${RWX_PALETTE_MOUNT}
     ports:
       - '127.0.0.1:3000:\${APP_PORT:-3000}'
       - '127.0.0.1:3001:\${METRICS_PORT:-3001}'
@@ -582,7 +584,7 @@ installation_panel_node_caddy() {
     check_panel_not_running
     check_port_443_free
     check_node_not_running
-    install_panel_node_caddy
+    install_panel_node_caddy || return 1
 	
     echo -e "${COLOR_YELLOW}${LANG[STARTING_PANEL_NODE]}${COLOR_RESET}"
     sleep 1

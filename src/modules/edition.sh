@@ -14,6 +14,50 @@ REMN_BACKEND_IMAGE="${REMN_BACKEND_IMAGE:-$REMN_BACKEND_OFFICIAL}"
 REMN_NODE_IMAGE="${REMN_NODE_IMAGE:-$REMN_NODE_OFFICIAL}"
 REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
+# The UI was built and verified against this exact multi-platform backend.
+RWX_PALETTE_BASE="ghcr.io/samur005/backend-x:3.4.11-x.35@sha256:25072c35fbaccac14a00861d466df29702e89cd0ec79632f752a2ceb43704f2d"
+RWX_PALETTE_ARCHIVE="https://raw.githubusercontent.com/samur005/frontend-X/c144af3b00e74e43c3ef7229a7763036e4f43fc6/palette-frontend.tar.gz"
+RWX_PALETTE_SHA256="aeea8bd5e6a56882a027d224c66e6159686303726ac5f13aca4a2489a706fed8"
+RWX_PALETTE_ROOT="/opt/remnawave-x-ui"
+
+rwx_stage_palette() (
+    local target="$1" work cid=""
+    if [ -f "$target/.rwx-palette-ready" ] && [ -s "$target/index.html" ] &&
+        [ -s "$target/assets/index-DaNhiYN1.js" ]; then
+        return 0
+    fi
+    mkdir -p "$RWX_PALETTE_ROOT" || return 1
+    work=$(mktemp -d "$RWX_PALETTE_ROOT/.palette.XXXXXXXX") || return 1
+    trap 'if [ -n "$cid" ]; then docker rm -v "$cid" >/dev/null 2>&1 || true; fi; rm -rf -- "$work"' EXIT
+    curl -fLsS ${CURL_IP_FLAGS:-} --retry 2 --connect-timeout 10 --max-time 120 \
+        "$RWX_PALETTE_ARCHIVE" -o "$work/ui.tar.gz" || return 1
+    printf '%s  %s\n' "$RWX_PALETTE_SHA256" "$work/ui.tar.gz" | sha256sum -c - >/dev/null || return 1
+    mkdir "$work/frontend" || return 1
+    # Copy the validator and static files from a never-started container.
+    cid=$(docker create "$RWX_PALETTE_BASE") || return 1
+    docker cp "$cid:/opt/app/frontend/." "$work/frontend/" || return 1
+    tar -xzf "$work/ui.tar.gz" --no-same-owner -C "$work/frontend" || return 1
+    local asset
+    for asset in index-DaNhiYN1.js wasm_exec.js xray.schema.json xray.schema.cn.json singbox.schema.json mihomo.schema.json main.wasm; do
+        [ -s "$work/frontend/assets/$asset" ] || return 1
+    done
+    grep -Fq 'assets/index-DaNhiYN1.js' "$work/frontend/index.html" || return 1
+    touch "$work/frontend/.rwx-palette-ready" || return 1
+    mv -T -- "$work/frontend" "$target"
+)
+
+prepare_remn_panel_assets() {
+    RWX_PALETTE_MOUNT=""
+    [ "$REMN_EDITION" = "custom" ] || return 0
+    local target="$RWX_PALETTE_ROOT/$RWX_PALETTE_SHA256"
+    if ! rwx_stage_palette "$target"; then
+        printf '%s\n' "${LANG[PANEL_PALETTE_STAGE_FAILED]}" >&2
+        return 1
+    fi
+    REMN_BACKEND_IMAGE="$RWX_PALETTE_BASE"
+    RWX_PALETTE_MOUNT="      - $target:/opt/app/frontend:ro # rwx-subscription-palette"
+}
+
 set_remn_edition_images() {
     local edition="${1:-official}"
     REMN_EDITION="$edition"
@@ -100,12 +144,15 @@ rewrite_compose_images() {
     local file="$1"
     [ -f "$file" ] || return 0
     load_remn_edition
-    local tmp
-    tmp=$(mktemp)
+    local tmp backend_x="$REMN_BACKEND_X"
+    tmp=$(mktemp) || return 1
     if [ "$REMN_EDITION" = "custom" ]; then
+        if grep -qE '^[[:space:]]+- /opt/remnawave-x-ui/[a-f0-9]{64}:/opt/app/frontend:ro # rwx-subscription-palette$' "$file"; then
+            backend_x="$RWX_PALETTE_BASE"
+        fi
         sed -E \
-            -e 's|(image:[[:space:]]*)remnawave/backend:[^[:space:]]+|\1'"$REMN_BACKEND_X"'|' \
-            -e 's|(image:[[:space:]]*)ghcr.io/samur005/backend-x:[^[:space:]]+|\1'"$REMN_BACKEND_X"'|' \
+            -e 's|(image:[[:space:]]*)remnawave/backend:[^[:space:]]+|\1'"$backend_x"'|' \
+            -e 's|(image:[[:space:]]*)ghcr.io/samur005/backend-x:[^[:space:]]+|\1'"$backend_x"'|' \
             -e 's|(image:[[:space:]]*)remnawave/node:[^[:space:]]+|\1'"$REMN_NODE_X"'|' \
             -e 's|(image:[[:space:]]*)ghcr.io/samur005/node-x:[^[:space:]]+|\1'"$REMN_NODE_X"'|' \
             -e 's|(image:[[:space:]]*)remnawave/subscription-page:[^[:space:]]+|\1'"$REMN_SUB_X"'|' \
@@ -113,6 +160,7 @@ rewrite_compose_images() {
             "$file" > "$tmp"
     else
         sed -E \
+            -e '\|^[[:space:]]+- /opt/remnawave-x-ui/[a-f0-9]{64}:/opt/app/frontend:ro # rwx-subscription-palette$|d' \
             -e 's|(image:[[:space:]]*)ghcr.io/samur005/backend-x:[^[:space:]]+|\1'"$REMN_BACKEND_OFFICIAL"'|' \
             -e 's|(image:[[:space:]]*)remnawave/backend:[^[:space:]]+|\1'"$REMN_BACKEND_OFFICIAL"'|' \
             -e 's|(image:[[:space:]]*)ghcr.io/samur005/node-x:[^[:space:]]+|\1'"$REMN_NODE_OFFICIAL"'|' \

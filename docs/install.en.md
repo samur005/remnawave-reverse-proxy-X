@@ -1,6 +1,6 @@
 # Installing Remnawave X
 
-A practical guide for the [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) installer (`main` branch, script version `3.8.4-x.9`). This is a fork of the eGames installer: it can deploy official Remnawave or the **Remnawave X** edition with qWDTT.
+A practical guide for the [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) installer (`main` branch, script version `3.8.4-x.12`). This is a fork of the eGames installer: it can deploy official Remnawave or the **Remnawave X** edition with qWDTT.
 
 Русская версия: [install.md](./install.md).
 
@@ -56,13 +56,15 @@ The script then asks which web server to use (NGINX or Caddy) and for the domain
 On the first install (if no edition is saved yet) the script asks which images to use:
 
 1. **Official Remnawave** — `remnawave/backend:3` and `remnawave/node:latest`. No qWDTT UI.
-2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3` and `ghcr.io/samur005/node-x:latest`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
+2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.35` and `ghcr.io/samur005/node-x:latest`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
 
 The Official edition uses `remnawave/subscription-page:latest`. Remnawave X uses `ghcr.io/samur005/subscription-page-x:latest` (the fork branded Remnawave X). That page includes an **AntiBS2client** card with a download link to [the GitHub releases](https://github.com/samur005/AntiBS2client-releases/releases/latest) and the app icon from the program sources. Caddy (and Nginx) forward `X-Forwarded-Proto` and `X-Forwarded-For` to the subscription page: without those headers the official page root returns 502, even if `https://<sub>/<shortUuid>` still opens.
 
-The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition. The `:3` tag on `backend-x` tracks the Remnawave X line (including builds such as `3.4.11-x.11`).
+The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition.
 
 qWDTT and AmneziaWG require the Remnawave X edition (option 2).
+
+Remnawave X automatically adds **Subscription → Settings → Subscription color** for both NGINX and Caddy installs. No color is enabled by default. The chosen value is stored in the database; make a database backup before reinstalling if you need to restore your settings and users. Enable subscription colors in the subscription menu of AntiBS2client for Android; Happ for Android does not apply the color.
 
 ## What to enter for the panel, subscription and node
 
@@ -143,8 +145,8 @@ Users get `vpn://` links (AmneziaVPN format) in the regular subscription, JSON a
 ## Updates and images
 
 - Update the installer and the stack from the `rr` menu (panel management / update). For the Remnawave X edition this pulls `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` and `ghcr.io/samur005/subscription-page-x`. The Official edition still uses `remnawave/backend`, `remnawave/node` and `remnawave/subscription-page`.
-- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Tags `:3` and `:latest` move with the line; you can pin a specific one such as `3.4.11-x.11`.
-- The panel frontend is baked into `backend-x` from [samur005/frontend-X](https://github.com/samur005/frontend-X/releases) releases (`remnawave-frontend.zip`).
+- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). A new install with the palette uses the verified `3.4.11-x.35` image. Update the installer before moving to a newer panel version.
+- For installations with the palette, the installer verifies the frontend archive and mounts it on the tested panel image; no manual file replacement is needed.
 - Node image: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), usually the `:latest` tag.
 - Before an update the installer copies compose and `.env` to `/opt/remnawave/backup/update-<timestamp>/` and can roll back if the stack fails to come up.
 

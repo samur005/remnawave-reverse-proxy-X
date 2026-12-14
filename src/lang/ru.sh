@@ -1880,6 +1880,7 @@ LANG[CB_UNHIDE_OK]="Исходные хосты снова в подписке: 
 LANG[EDITION_TITLE]="Какие образы Remnawave X использовать?"
 LANG[EDITION_HINT]="Official оставляет remnawave/backend, remnawave/node и remnawave/subscription-page. Remnawave X берёт ghcr.io/samur005/backend-x, node-x (qWDTT) и subscription-page-x."
 LANG[EDITION_OFFICIAL]="Официальный Remnawave (remnawave/backend:3, remnawave/node:latest)"
+LANG[PANEL_PALETTE_STAGE_FAILED]="Не удалось подготовить интерфейс панели с палитрой. Установка остановлена до удаления данных."
 LANG[EDITION_CUSTOM]="Remnawave X с qWDTT (ghcr.io/samur005/backend-x:3, ghcr.io/samur005/node-x:latest)"
 LANG[EDITION_PROMPT]="Выберите 1 или 2:"
 LANG[EDITION_OFFICIAL_SAVED]="Будут использоваться официальные образы Remnawave. Выбор запоминается для следующих обновлений."

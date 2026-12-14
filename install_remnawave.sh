@@ -1,5 +1,5 @@
 #!/bin/bash
-SCRIPT_VERSION="3.8.4-x.11"
+SCRIPT_VERSION="3.8.4-x.12"
 UPDATE_AVAILABLE=false
 DIR_REMNAWAVE="/usr/local/remnawave_reverse/"
 LANG_FILE="${DIR_REMNAWAVE}selected_language"
@@ -1435,6 +1435,12 @@ choose_reinstall_type() {
                 echo -e "${COLOR_RED}${LANG[REINSTALL_WARNING]}${COLOR_RESET}"
                 read_yn confirm
                 if [[ "$confirm" == "y" || "$confirm" == "Y" ]]; then
+                    # A failed palette/image download must never trigger the data wipe.
+                    if [[ "$REINSTALL_OPTION" != 3 ]]; then
+                        load_edition_module || return 1
+                        prompt_remn_edition || return 1
+                        prepare_remn_panel_assets || return 1
+                    fi
                     reinstall_remnawave
                     if [ ! -f ${DIR_REMNAWAVE}install_packages ]; then
                         install_packages
