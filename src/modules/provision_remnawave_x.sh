@@ -564,6 +564,12 @@ rwx_ensure_hosts() {
         if rwx_host_exists_for_inbound "$hosts_json" "$uuid" "$node_uuid"; then
             continue
         fi
+        # A socket-backed inbound has no public port. Leave its existing
+        # routing alone; creating a host requires a configured public port.
+        if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+            printf '%s\n' "Skipping ${proto} host: inbound has no valid numeric port."
+            continue
+        fi
         case "$proto" in
             vless) remark="$node_name · VLESS Reality" ;;
             trojan) remark="$node_name · Trojan" ;;
