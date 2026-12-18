@@ -312,6 +312,7 @@ LANG[UPGRADE_NEXT_STEPS]="Бэкап лежит в %s, не запускайте
 LANG[ROLLBACK_START]="Восстанавливаю прежнюю конфигурацию..."
 LANG[ROLLBACK_DB_PROMPT]="Восстановить базу из дампа? При отказе панель останется остановленной (Y/n):"
 LANG[ROLLBACK_DONE]="Откат выполнен, бэкап остался в %s"
+LANG[ROLLBACK_OVERRIDE_CONFLICT]="Откат отменён: текущий docker-compose.override.yml отличается от резервной копии. Файлы и контейнеры не изменены."
 LANG[ROLLBACK_FAILED]="Откат не поднял панель, бэкап лежит в %s"
 LANG[MINCLIENTVER_FAILED]="Не удалось получить конфиг-профили из панели"
 LANG[MINCLIENTVER_PROFILE_FAILED]="Не удалось обновить конфиг-профиль %s"
