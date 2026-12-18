@@ -56,7 +56,7 @@ bash <(curl -Ls https://cdn.jsdelivr.net/gh/samur005/remnawave-reverse-proxy-X@m
 При первой установке (если редакция ещё не сохранена) скрипт спросит, какие образы использовать:
 
 1. **Официальный Remnawave** — `remnawave/backend:3` и `remnawave/node:latest`. Без панели qWDTT.
-2. **Remnawave X с qWDTT и AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.35` и `ghcr.io/samur005/node-x:latest`. В панели появляются разделы qWDTT и AmneziaWG, на ноде — сайдкары.
+2. **Remnawave X с qWDTT и AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.36` и `ghcr.io/samur005/node-x:latest`. В панели появляются разделы qWDTT и AmneziaWG, на ноде — сайдкары.
 
 Страница подписок в редакции Official — `remnawave/subscription-page:latest`. В редакции Remnawave X — `ghcr.io/samur005/subscription-page-x:latest` (форк с названием Remnawave X). В форке на странице есть карточка **AntiBS2client** со ссылкой на [релизы](https://github.com/samur005/AntiBS2client-releases/releases/latest) и иконкой из исходников приложения. Caddy (как и Nginx) передаёт на страницу заголовки `X-Forwarded-Proto` и `X-Forwarded-For`: без них корень официальной страницы подписки отвечает 502, хотя путь `https://<подписка>/<shortUuid>` может открываться.
 
@@ -145,7 +145,7 @@ AmneziaWG — второй сайдкар Remnawave X рядом с qWDTT (ну�
 ## Обновление и образы
 
 - Обновление установщика и стека — через меню `rr` (управление панелью / обновление). Для редакции Remnawave X подтягиваются `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` и `ghcr.io/samur005/subscription-page-x`. Официальная редакция по-прежнему ставит `remnawave/backend`, `remnawave/node` и `remnawave/subscription-page`.
-- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Для новой установки с палитрой используется проверенный образ `3.4.11-x.35`. Для следующих версий панели обновите установщик.
+- Образы панели: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Для новой установки с палитрой используется проверенный образ `3.4.11-x.36`. Для следующих версий панели обновите установщик. Обновите сам `rr` до `3.8.4-x.14` или новее, затем выберите обновление панели. Чистая установка и переустановка редакции Remnawave X также используют образ с исправлением. Пользовательские файлы Compose override сохраняются; проверьте, не закрепляют ли они другой образ.
 - Для установок с палитрой скрипт проверяет контрольную сумму сборки интерфейса и подключает её к проверенной версии образа панели. Ручная подмена файлов не нужна.
 - Образ ноды: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), обычно тег `:latest`.
 - Перед обновлением установщик сохраняет копию compose и `.env` в `/opt/remnawave/backup/update-<дата>/` и умеет откатиться, если подъём не удался.

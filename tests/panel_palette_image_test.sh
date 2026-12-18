@@ -27,6 +27,7 @@ curl() {
 }
 docker() {
     case "$1" in
+        image) [[ "$2" == inspect && "$3" == "$REMN_BACKEND_X" ]] ;;
         create) [[ "$2" == "$RWX_PALETTE_BASE" ]] || return 1; echo fixture-container ;;
         cp)
             mkdir -p "$3/assets"
@@ -46,6 +47,7 @@ test -z "$RWX_PALETTE_MOUNT"
 test ! -e "$RWX_PALETTE_ROOT"
 
 save_remn_edition custom
+test "$REMN_BACKEND_IMAGE" = 'ghcr.io/samur005/backend-x:3.4.11-x.36@sha256:66b178216f9bc97de05b2ce55d20bc80031da703bdee022090cc25dfcfb786d6'
 good_sha="$RWX_MENU_SHA256"
 RWX_MENU_SHA256="$(printf '%064d' 0)"
 if prepare_remn_panel_assets 2>/dev/null; then
