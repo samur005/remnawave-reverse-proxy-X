@@ -56,7 +56,7 @@ The script then asks which web server to use (NGINX or Caddy) and for the domain
 On the first install (if no edition is saved yet) the script asks which images to use:
 
 1. **Official Remnawave** — `remnawave/backend:3` and `remnawave/node:latest`. No qWDTT UI.
-2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.35` and `ghcr.io/samur005/node-x:latest`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
+2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.36` and `ghcr.io/samur005/node-x:latest`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
 
 The Official edition uses `remnawave/subscription-page:latest`. Remnawave X uses `ghcr.io/samur005/subscription-page-x:latest` (the fork branded Remnawave X). That page includes an **AntiBS2client** card with a download link to [the GitHub releases](https://github.com/samur005/AntiBS2client-releases/releases/latest) and the app icon from the program sources. Caddy (and Nginx) forward `X-Forwarded-Proto` and `X-Forwarded-For` to the subscription page: without those headers the official page root returns 502, even if `https://<sub>/<shortUuid>` still opens.
 
@@ -145,7 +145,7 @@ Users get `vpn://` links (AmneziaVPN format) in the regular subscription, JSON a
 ## Updates and images
 
 - Update the installer and the stack from the `rr` menu (panel management / update). For the Remnawave X edition this pulls `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` and `ghcr.io/samur005/subscription-page-x`. The Official edition still uses `remnawave/backend`, `remnawave/node` and `remnawave/subscription-page`.
-- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). A new install with the palette uses the verified `3.4.11-x.35` image. Update the installer before moving to a newer panel version.
+- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). A new install with the palette uses the verified `3.4.11-x.36` image. Update the installer before moving to a newer panel version. Update `rr` to `3.8.4-x.14` or later before running the panel update. Fresh installs and reinstalls of Remnawave X also use the fixed image. Custom Compose override files are preserved; check whether yours pins a different image.
 - For installations with the palette, the installer verifies the frontend archive and mounts it on the tested panel image; no manual file replacement is needed.
 - Node image: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), usually the `:latest` tag.
 - Before an update the installer copies compose and `.env` to `/opt/remnawave/backup/update-<timestamp>/` and can roll back if the stack fails to come up.

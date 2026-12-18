@@ -405,14 +405,27 @@ update_panel_node() {
             continue
         fi
         printf "${COLOR_GREEN}${LANG[UPDATE_BACKUP]}${COLOR_RESET}\n" "$backup_dir"
+        compose_changed=0
         if [ -f "$dir/docker-compose.yml" ]; then
             printf "${COLOR_YELLOW}${LANG[UPDATE_REWRITING]}${COLOR_RESET}\n" "$REMN_EDITION"
-            rewrite_compose_images "$dir/docker-compose.yml"
+            if ! cmp -s "$backup_dir/docker-compose.yml" "$dir/docker-compose.yml"; then
+                echo -e "${COLOR_RED}${LANG[UPDATE_BACKUP_FAILED]}${COLOR_RESET}"
+                continue
+            fi
+            if ! rewrite_compose_images "$dir/docker-compose.yml" ||
+                ! rwx_retire_local_provision_override "$dir" "$backup_dir"; then
+                restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+                echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_FAILED]}${COLOR_RESET}"
+                continue
+            fi
+            if ! cmp -s "$backup_dir/docker-compose.yml" "$dir/docker-compose.yml" ||
+                [ -f "$backup_dir/rwx-local-provision.override.yml" ]; then
+                compose_changed=1
+            fi
         fi
 
         # Remnawave X nodes: certificate mount for the naive "auto" source and
         # the default sidecar ports. Only for a compose that has a remnanode.
-        compose_changed=0
         if [ "$REMN_EDITION" = "custom" ] && [ -f "$dir/docker-compose.yml" ] \
             && grep -qE '^  remnanode:[[:space:]]*$' "$dir/docker-compose.yml"; then
             if ensure_node_cert_mount "$dir/docker-compose.yml"; then
@@ -422,7 +435,19 @@ update_panel_node() {
             command -v open_x_sidecar_ports >/dev/null 2>&1 && open_x_sidecar_ports
         fi
 
+        if ! docker compose config -q > "$backup_dir/compose-check.log" 2>&1; then
+            restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+            echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_FAILED]}${COLOR_RESET}"
+            continue
+        fi
         images_before=$(docker compose config --images | sort -u)
+        if [ "$REMN_EDITION" = "custom" ] &&
+            grep -Fq "image: $REMN_BACKEND_X" "$dir/docker-compose.yml" &&
+            ! grep -Fq "${REMN_BACKEND_X#*@}" <<<"$images_before"; then
+            restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+            echo -e "${COLOR_RED}${LANG[UPDATE_CUSTOM_OVERRIDE_BLOCKS]}${COLOR_RESET}"
+            continue
+        fi
         if [ -n "$images_before" ]; then
             before=$(echo "$images_before" | xargs -I {} docker images -q {} | sort -u)
         else
@@ -434,7 +459,7 @@ update_panel_node() {
         local pull_rc_file pull_rc
         tmpfile=$(mktemp)
         pull_rc_file=$(mktemp)
-        ( docker compose pull > "$tmpfile" 2>&1; echo $? > "$pull_rc_file" ) &
+        ( if docker compose pull > "$tmpfile" 2>&1; then echo 0; else echo $?; fi > "$pull_rc_file" ) &
         spinner $! "${LANG[WAITING]}"
         pull_output=$(cat "$tmpfile")
         pull_rc=$(cat "$pull_rc_file" 2>/dev/null)
@@ -450,8 +475,12 @@ update_panel_node() {
         if [ "${pull_rc:-1}" != "0" ]; then
             echo -e "${COLOR_RED}$(printf "${LANG[COMPOSE_PULL_FAIL]}" "$dir")${COLOR_RESET}"
             printf '%s\n' "$pull_output" | tail -n 5 | sed 's/^/  /'
-            # Nothing new arrived: stop here. Images that did arrive before
-            # the failure are still applied below, as they were before.
+            # Do not activate a changed Compose config after a failed pull.
+            # With unchanged config retain the existing partial-update behavior.
+            if [ "$compose_changed" = 1 ]; then
+                restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+                continue
+            fi
             if [ "$before" = "$after" ]; then
                 continue
             fi
@@ -465,6 +494,7 @@ update_panel_node() {
             # error and a silent outage.
             if ! compose_run_spinner "${LANG[WAITING]}" docker compose down; then
                 echo -e "${COLOR_RED}$(printf "${LANG[COMPOSE_DOWN_FAIL]}" "$dir")${COLOR_RESET}"
+                restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
                 continue
             fi
             sleep 5
