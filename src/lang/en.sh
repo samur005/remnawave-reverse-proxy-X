@@ -297,6 +297,7 @@ LANG[UPGRADE_NEXT_STEPS]="Backup kept in %s, do not run 'docker image prune' unt
 LANG[ROLLBACK_START]="Restoring the previous configuration..."
 LANG[ROLLBACK_DB_PROMPT]="Restore the database from the dump? Declining leaves the panel stopped (Y/n):"
 LANG[ROLLBACK_DONE]="Rollback finished, backup kept in %s"
+LANG[ROLLBACK_OVERRIDE_CONFLICT]="Rollback cancelled: the current docker-compose.override.yml differs from the backup. Files and containers were not changed."
 LANG[ROLLBACK_FAILED]="Rollback did not bring the panel up, the backup is in %s"
 LANG[MINCLIENTVER_FAILED]="Could not read config profiles from the panel"
 LANG[MINCLIENTVER_PROFILE_FAILED]="Failed to update config profile %s"

@@ -195,13 +195,21 @@ rwx_retire_local_provision_override() {
     mv -- "$file" "$backup_dir/rwx-local-provision.override.yml"
 }
 
-restore_update_compose() {
-    local dir="$1" backup_dir="$2" saved="$2/rwx-local-provision.override.yml"
-    [ ! -f "$backup_dir/docker-compose.yml" ] || cp -a "$backup_dir/docker-compose.yml" "$dir/" || return 1
+can_restore_update_compose() {
+    local dir="$1" backup_dir="$2" file="$1/docker-compose.override.yml"
+    local saved="$backup_dir/rwx-local-provision.override.yml"
     [ -f "$saved" ] || return 0
     # A user-created override appearing after the update must not be overwritten.
-    [ ! -e "$dir/docker-compose.override.yml" ] && [ ! -L "$dir/docker-compose.override.yml" ] ||
-        cmp -s "$saved" "$dir/docker-compose.override.yml" || return 1
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        [ -f "$file" ] && cmp -s -- "$saved" "$file"
+    fi
+}
+
+restore_update_compose() {
+    local dir="$1" backup_dir="$2" saved="$2/rwx-local-provision.override.yml"
+    can_restore_update_compose "$dir" "$backup_dir" || return 1
+    [ ! -f "$backup_dir/docker-compose.yml" ] || cp -a "$backup_dir/docker-compose.yml" "$dir/" || return 1
+    [ -f "$saved" ] || return 0
     [ -e "$dir/docker-compose.override.yml" ] || cp -a -- "$saved" "$dir/docker-compose.override.yml"
 }
 
@@ -225,6 +233,10 @@ rollback_stack_dir() {
     local dir="$1"
     local backup_dir="$2"
     [ -d "$backup_dir" ] || return 1
+    if ! can_restore_update_compose "$dir" "$backup_dir"; then
+        printf '%s%s%s\n' "$COLOR_RED" "${LANG[ROLLBACK_OVERRIDE_CONFLICT]}" "$COLOR_RESET" >&2
+        return 1
+    fi
     echo -e "${COLOR_YELLOW}${LANG[ROLLBACK_START]} ($dir)${COLOR_RESET}"
     cd "$dir" || return 1
     docker compose down > "$backup_dir/rollback-down.log" 2>&1 || true

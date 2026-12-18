@@ -7,7 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 export DIR_REMNAWAVE="$tmp/"
 unset LANG
 declare -A LANG=()
-for key in UPDATING UPDATE_BACKUP UPDATE_REWRITING UPDATE_BACKUP_FAILED UPDATE_CONFIG_FAILED UPDATE_CONFIG_RESTORE_FAILED UPDATE_CUSTOM_OVERRIDE_BLOCKS WAITING IMAGES_DETECTED UPDATE_SUCCESS1 COMPOSE_PULL_FAIL NO_UPDATE DIR_NOT_FOUND; do
+for key in UPDATING UPDATE_BACKUP UPDATE_REWRITING UPDATE_BACKUP_FAILED UPDATE_CONFIG_FAILED UPDATE_CONFIG_RESTORE_FAILED UPDATE_CUSTOM_OVERRIDE_BLOCKS WAITING IMAGES_DETECTED UPDATE_SUCCESS1 COMPOSE_PULL_FAIL NO_UPDATE DIR_NOT_FOUND ROLLBACK_START ROLLBACK_DONE ROLLBACK_FAILED ROLLBACK_OVERRIDE_CONFLICT; do
     LANG[$key]="$key"
 done
 COLOR_GREEN= COLOR_YELLOW= COLOR_RED= COLOR_RESET=
@@ -69,3 +69,43 @@ for scenario in plain cached-override pull-failure user-override; do
     fi
 done
 echo 'PASS: cached image is applied, managed override is backed up, pull failure restores files, custom overrides are preserved.'
+
+# Roll back a snapshot taken during legacy override migration.
+for scenario in conflict absent identical; do
+    stack="$tmp/rollback-$scenario"
+    b="$stack/backup/snapshot"
+    mkdir -p "$b"
+    export TRACE="$stack/trace"
+    : > "$TRACE"
+    printf 'services: {} # previous\n' > "$b/docker-compose.yml"
+    printf 'services: {} # current\n' > "$stack/docker-compose.yml"
+    cp "$stack/docker-compose.yml" "$stack/original"
+    cp "$tmp/cached-override/override-original" "$b/rwx-local-provision.override.yml"
+    case "$scenario" in
+      conflict)
+        printf 'services: {} # user override\n' > "$stack/docker-compose.override.yml"
+        cp "$stack/docker-compose.override.yml" "$stack/override-original"
+        if (rollback_stack_dir "$stack" "$b") >"$stack/result" 2>&1; then
+            echo 'FAIL: rollback accepted a conflicting override' >&2
+            exit 1
+        fi
+        if [ -s "$TRACE" ]; then
+            echo 'FAIL: rollback called Docker with a conflicting override' >&2
+            exit 1
+        fi
+        cmp "$stack/original" "$stack/docker-compose.yml"
+        cmp "$stack/override-original" "$stack/docker-compose.override.yml"
+        grep -Fq ROLLBACK_OVERRIDE_CONFLICT "$stack/result"
+        ;;
+      absent|identical)
+        if [ "$scenario" = identical ]; then
+            cp "$b/rwx-local-provision.override.yml" "$stack/docker-compose.override.yml"
+        fi
+        (rollback_stack_dir "$stack" "$b") >/dev/null
+        cmp "$b/docker-compose.yml" "$stack/docker-compose.yml"
+        cmp "$b/rwx-local-provision.override.yml" "$stack/docker-compose.override.yml"
+        diff -u <(printf 'compose down\ncompose up -d\n') "$TRACE"
+        ;;
+    esac
+done
+echo 'PASS: rollback checks for conflicts before stopping Docker or restoring any files.'
