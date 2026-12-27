@@ -1376,6 +1376,9 @@ sr_provision_exit() {
             fi
         fi
 
+        if [ "${SR_WIZARD_ACTIVE:-}" = yes ] && [ -n "$reuse_uuid" ]; then
+            return 1
+        fi
         if [[ "$reuse_uuid" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] && [ -n "$reuse_tag" ]; then
             # Keep the inbound port in step with what was just asked (a retry
             # with a different port must not silently keep the old one).
@@ -1424,7 +1427,12 @@ sr_provision_exit() {
                 done
             fi
 
-            if [ "$has_vless" = "yes" ]; then
+            if [ "${SR_WIZARD_ACTIVE:-}" = yes ]; then
+                [ "$node_uuid" = "$SR_WIZARD_EXIT_UUID" ] && [ "$SR_NODE_PROFILE" = "$SR_WIZARD_EXIT" ] || return 1
+                sr_get_profile "$SR_NODE_PROFILE" || return 1
+                [ "$SR_PROFILE_CONFIG" = "$SR_WIZARD_EXIT_CONFIG" ] || return 1
+                mode_choice=add
+            elif [ "$has_vless" = "yes" ]; then
                 echo -e ""
                 echo -e "${COLOR_YELLOW}${LANG[SR_NODE_USERFACING_WARN]}${COLOR_RESET}"
                 if reading_yn "${LANG[SR_NODE_ADD_INBOUND]}" confirm_add; then
@@ -1464,6 +1472,7 @@ sr_provision_exit() {
                     step_ok "${LANG[SR_NODE_ACTIVATE_OK]}" >&2
                 else
                     echo -e "${COLOR_YELLOW}${LANG[SR_NODE_ACTIVATE_FAIL]}${COLOR_RESET}" >&2
+                    [ "${SR_WIZARD_ACTIVE:-}" != yes ] || return 1
                 fi
             else
                 # The last line of defence after two live incidents: a switch
@@ -1484,6 +1493,7 @@ sr_provision_exit() {
             fi
         fi
     else
+        [ "${SR_WIZARD_ACTIVE:-}" != yes ] || return 1
         if ! reading_yn "$(printf "${LANG[SR_INSTALL_NODE_ASK]}" "$host")" confirm_install; then
             echo -e "${COLOR_YELLOW}${LANG[SR_INSTALL_NODE_DECLINED]}${COLOR_RESET}"
             return 1
@@ -1526,16 +1536,30 @@ sr_setup() {
     echo -e " ${COLOR_GRAY}${LANG[SR_SETUP_HINT]}${COLOR_RESET}"
     echo -e ""
 
-    sr_pick_bridge_host || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
-    host="$SR_HOST"
+    if [ "${SR_WIZARD_ACTIVE:-}" = yes ]; then
+        host="$SR_WIZARD_HOST"
+        ss_port="$SR_WIZARD_PORT"
+        SR_ROUTE_MODE="$SR_WIZARD_MODE"
+        SR_BRIDGE_SLUG="web-$(sr_rand 10)"
+        SR_CURRENT="$SR_BRIDGE_SLUG"
+        [ ! -e "$(sr_state_file)" ] || return 1
+        SR_SQUAD_NAME="$SR_BRIDGE_SLUG bridge"
+        SR_USER_WANTED="bridge-$SR_BRIDGE_SLUG"
+        SR_NODE_NAME="$SR_BRIDGE_SLUG-bridge"
+        sr_state_set bridge_name "$SR_BRIDGE_SLUG"
+    else
+        sr_pick_bridge_host || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
+        host="$SR_HOST"
 
-    sr_ask_port || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
-    ss_port="$SR_ASKED_PORT"
+        sr_ask_port || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
+        ss_port="$SR_ASKED_PORT"
 
-    sr_pick_route_mode || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
-    sr_pick_bridge_name
+        sr_pick_route_mode || { echo -e "${COLOR_YELLOW}${LANG[RE_CANCELLED]}${COLOR_RESET}"; return 1; }
+        sr_pick_bridge_name
 
-    re_require_access_host "$host" || { echo -e "${COLOR_RED}$(printf "${LANG[SR_SSH_FAIL]}" "$host")${COLOR_RESET}"; return 1; }
+        re_require_access_host "$host" || { echo -e "${COLOR_RED}$(printf "${LANG[SR_SSH_FAIL]}" "$host")${COLOR_RESET}"; return 1; }
+
+    fi
 
     # Routing a box through itself is a no-op with extra encryption — catch
     # the obvious typo of picking this very server as the exit machine.
@@ -1572,7 +1596,14 @@ sr_setup() {
 
     # --- public RU profile ----------------------------------------------------
     SR_ATTACHED_MAP=$(sr_attached_map)
-    sr_pick_public_profile "$SR_EXIT_PROFILE_UUID" || return 1
+    if [ "${SR_WIZARD_ACTIVE:-}" = yes ]; then
+        SR_PICKED_PROFILE="$SR_WIZARD_ENTRY"
+        SR_REPOINTED_FROM=""
+        sr_get_profile "$SR_PICKED_PROFILE" || return 1
+        [ "$SR_PROFILE_CONFIG" = "$SR_WIZARD_ENTRY_CONFIG" ] || return 1
+    else
+        sr_pick_public_profile "$SR_EXIT_PROFILE_UUID" || return 1
+    fi
     sr_patch_public_profile "$SR_PICKED_PROFILE" "$host" "$ss_port" "$SR_SS_PASSWORD" "$SR_ROUTE_MODE" || return 1
     [ -n "$SR_REPOINTED_FROM" ] && sr_detach_profile_from_others "$SR_PICKED_PROFILE"
 
@@ -1626,7 +1657,9 @@ sr_setup() {
     # (possibly new) profile carries the rule too — after its nodes got the
     # file (sr_ruex_sync mounts first, the rule follows only where every
     # node of the profile has it).
-    if sr_ruex_enabled; then
+    if [ "${SR_WIZARD_ACTIVE:-}" = yes ]; then
+        :
+    elif sr_ruex_enabled; then
         sr_ruex_sync
     elif reading_yn "${LANG[SR_RUEX_SETUP_ASK]}" confirm_ruex_setup; then
         sr_ruex_enable
@@ -3885,3 +3918,112 @@ manage_server_routing() {
     sr_migrate_legacy
     show_server_routing_menu
 }
+
+# A deliberately constrained browser-to-CLI handoff. Only a new geo bridge
+# between two already-online nodes, each on its own profile, is supported.
+# Never replace a node profile, repoint an existing bridge or install a node.
+sr_wizard_fail() { printf 'Bridge wizard: %s\n' "$*" >&2; return 1; }
+
+sr_wizard_public_ipv4() {
+    local a b c d octet
+    IFS=. read -r a b c d <<<"$1"
+    for octet in "$a" "$b" "$c" "$d"; do
+        [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( octet <= 255 )) || return 1
+    done
+    (( a > 0 && a < 224 )) && sr_public_ipv4 "$1" >/dev/null
+}
+
+sr_wizard_check() {
+    local entry="$1" exit="$2" mode="$3" port="$4" node e x ep xp address
+    local uuid_re='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
+    [[ "$entry" =~ $uuid_re && "$exit" =~ $uuid_re && "$entry" != "$exit" ]] || { sr_wizard_fail "Two distinct node UUIDs are required."; return 1; }
+    [[ "$mode" == direct || "$mode" == bridge ]] || { sr_wizard_fail "Invalid routing mode."; return 1; }
+    [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 && port != 2222 )) || { sr_wizard_fail "Invalid TCP/UDP port."; return 1; }
+    [ ! -e "$SR_LEGACY_STATE" ] || { sr_wizard_fail "Migrate legacy bridge state in rr first."; return 1; }
+    sr_ruex_enabled && { sr_wizard_fail "Extended RU geo lists active; use the full routing menu."; return 1; }
+    sr_fetch_nodes || return 1
+    e=$(jq -ce --arg id "$entry" '.[] | select(.uuid==$id and .isConnected==true and .isDisabled!=true)' <<<"$SR_NODES_JSON") || { sr_wizard_fail "Entry node unavailable."; return 1; }
+    x=$(jq -ce --arg id "$exit" '.[] | select(.uuid==$id and .isConnected==true and .isDisabled!=true)' <<<"$SR_NODES_JSON") || { sr_wizard_fail "Exit node unavailable."; return 1; }
+    ep=$(jq -r '.configProfile.activeConfigProfileUuid // empty' <<<"$e")
+    xp=$(jq -r '.configProfile.activeConfigProfileUuid // empty' <<<"$x")
+    [[ "$ep" =~ $uuid_re && "$xp" =~ $uuid_re && "$ep" != "$xp" ]] || { sr_wizard_fail "Distinct active profiles required."; return 1; }
+    local slug state assigned
+    while IFS= read -r slug; do
+        [ -n "$slug" ] || continue
+        state="$SR_CONF_DIR/$slug.bridge"
+        assigned=$(sed -n -e 's/^profile_uuid=//p' -e 's/^ru_profiles=//p' "$state" | tr '\n' ' ')
+        case " $assigned " in
+            *" $ep "*|*" $xp "*) sr_wizard_fail "A selected profile belongs to an existing bridge."; return 1 ;;
+        esac
+    done < <(sr_bridges_list)
+
+    for node in "$ep" "$xp"; do
+        [ "$(jq --arg p "$node" '[.[] | select(.configProfile.activeConfigProfileUuid==$p)] | length' <<<"$SR_NODES_JSON")" = 1 ] || { sr_wizard_fail "Shared profile: changes would affect other nodes."; return 1; }
+        sr_get_profile "$node" || return 1
+        jq -e '(.inbounds | type=="array" and length>0) and
+            ([.inbounds[]?, .outbounds[]?] | all(.tag | strings | startswith("SR_BRIDGE_SS") | not))' <<<"$SR_PROFILE_CONFIG" >/dev/null || { sr_wizard_fail "Empty profile or existing bridge."; return 1; }
+        if [ "$node" = "$ep" ]; then
+            jq -e '([.outbounds[]?.tag] | index("DIRECT")!=null and index("BLOCK")!=null)' <<<"$SR_PROFILE_CONFIG" >/dev/null || { sr_wizard_fail "Entry profile requires DIRECT and BLOCK."; return 1; }
+            SR_WIZARD_ENTRY_CONFIG="$SR_PROFILE_CONFIG"
+        else
+            [ "$(jq -r '.port // 2222' <<<"$x")" != "$port" ] && jq -e --arg p "$port" 'all(.inbounds[]?; ((.port // "") | tostring) != $p)' <<<"$SR_PROFILE_CONFIG" >/dev/null || { sr_wizard_fail "Exit port already assigned."; return 1; }
+            SR_WIZARD_EXIT_CONFIG="$SR_PROFILE_CONFIG"
+        fi
+    done
+    # Only public IPs, not arbitrary shell fragments, aliases, overlays or
+    # co-located machines. The full interactive menu supports other topologies.
+    SR_WIZARD_HOST=$(jq -r '.address' <<<"$x")
+    address=$(jq -r '.address' <<<"$e")
+    sr_wizard_public_ipv4 "$SR_WIZARD_HOST" && sr_wizard_public_ipv4 "$address" &&
+        [[ "$address" != "$SR_WIZARD_HOST" ]] || { sr_wizard_fail "Distinct public IPv4 node addresses required; use full menu otherwise."; return 1; }
+    local panel_ip
+    panel_ip=$(sr_panel_public_ip)
+    [ -n "$panel_ip" ] && [ "$panel_ip" != "$SR_WIZARD_HOST" ] || { sr_wizard_fail "Exit must not be the panel server."; return 1; }
+    # The existing picker matches addresses; require a unique match.
+    [ "$(jq --arg h "$SR_WIZARD_HOST" '[.[] | select(.address==$h)] | length' <<<"$SR_NODES_JSON")" = 1 ] || return 1
+    SR_WIZARD_ENTRY="$ep"
+    SR_WIZARD_EXIT="$xp"
+    SR_WIZARD_MODE="$mode"
+    SR_WIZARD_PORT="$port"
+    SR_WIZARD_NODES=$(jq -c --arg e "$entry" --arg x "$exit" '[.[] | select(.uuid==$e or .uuid==$x) | {uuid,address,port,configProfile}]' <<<"$SR_NODES_JSON")
+    SR_WIZARD_EXIT_UUID="$exit"
+    printf 'Entry: %s (%s)\nExit: %s (%s)\nShadowsocks: TCP/UDP %s\nMode: %s\n' "$address" "$ep" "$SR_WIZARD_HOST" "$xp" "$port" "$mode"
+    printf 'Adds an inbound + bridge service account on exit; changes routing rules in entry profile for all its users.\n'
+    printf 'RU traffic: %s\nOther traffic: %s\n' "$([ "$mode" = direct ] && echo direct || echo bridge)" "$([ "$mode" = direct ] && echo bridge || echo unchanged)"
+    # Prevent silent firewall enabling and surprise remote installation.
+    re_target_load_by_host "$SR_WIZARD_HOST" && [ -f "$RE_KEY" ] || { sr_wizard_fail "Configure SSH for the exit in rr first."; return 1; }
+    re_run_host_n "$SR_WIZARD_HOST" "test \"\$(LC_ALL=C ufw status 2>/dev/null | head -n1)\" = 'Status: active' && docker ps --format '{{.Names}}' | grep -qx remnanode && listeners=\$(ss -H -lntu 'sport = :$port') && test -z \"\$listeners\"" || { sr_wizard_fail "Exit SSH check failed: active UFW, running remnanode and free port required."; return 1; }
+}
+
+sr_wizard_run() (
+    local action="$1" answer backup before after
+    shift
+    [ "$#" = 4 ] || { sr_wizard_fail "Usage: rr bridge-plan|bridge-apply ENTRY_UUID EXIT_UUID direct|bridge PORT"; return 1; }
+    load_api_module && load_remote_exec_module || return 1
+    sr_saved_token_works || { sr_wizard_fail "Log into rr panel API first."; return 1; }
+    sr_wizard_check "$@" || return 1
+    [ "$action" != plan ] || return 0
+    [ -t 0 ] || { sr_wizard_fail "Interactive panel terminal required."; return 1; }
+    before=$(printf '%s\n' "$SR_WIZARD_ENTRY_CONFIG" "$SR_WIZARD_EXIT_CONFIG" "$SR_WIZARD_NODES" | sha256sum)
+    printf 'Type APPLY to continue. Changes can reconnect clients: '
+    read -r answer
+    [ "$answer" = APPLY ] || return 1
+    umask 077
+    mkdir -p "$SR_CONF_DIR" || return 1
+    exec 9>"$SR_CONF_DIR/.wizard.lock"
+    flock -n 9 || { sr_wizard_fail "Another bridge wizard is active."; return 1; }
+    sr_wizard_check "$@" || return 1
+    after=$(printf '%s\n' "$SR_WIZARD_ENTRY_CONFIG" "$SR_WIZARD_EXIT_CONFIG" "$SR_WIZARD_NODES" | sha256sum)
+    # Node metrics may change during confirmation: compare the configs and
+    # stable profile assignments (wizard snapshots omit volatile metrics).
+    [ "$before" = "$after" ] || { sr_wizard_fail "Profile or assignment changed; run preview again."; return 1; }
+    backup=$(mktemp -d "${DIR_REMNAWAVE}bridge-backup.XXXXXXXX") || return 1
+    printf '%s\n' "$SR_WIZARD_ENTRY_CONFIG" >"$backup/entry.json" &&
+        printf '%s\n' "$SR_WIZARD_EXIT_CONFIG" >"$backup/exit.json" &&
+        printf '%s\n' "$SR_WIZARD_NODES" >"$backup/nodes.json" &&
+        cp -a "$SR_CONF_DIR" "$backup/server-routing" &&
+        re_run_host_n "$SR_WIZARD_HOST" 'LC_ALL=C ufw status numbered' >"$backup/exit-ufw.txt" || { sr_wizard_fail "Backup failed; no bridge applied."; return 1; }
+    printf 'Backup (root only): %s\n' "$backup"
+    SR_WIZARD_ACTIVE=yes
+    sr_setup fresh || { sr_wizard_fail "Apply stopped; inspect rr bridge state and backup $backup before retrying."; return 1; }
+)

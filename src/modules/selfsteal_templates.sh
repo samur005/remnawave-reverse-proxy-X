@@ -3,61 +3,126 @@
 
 SITE_CLONE_UA="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
-show_template_source_options() {
-    echo -e ""
-    echo -e "${COLOR_GREEN}${LANG[CHOOSE_TEMPLATE_SOURCE]}${COLOR_RESET}"
-    echo -e ""
-    echo -e "${COLOR_YELLOW}1. ${LANG[SIMPLE_WEB_TEMPLATES]}${COLOR_RESET}"
-    echo -e "${COLOR_YELLOW}2. ${LANG[SNI_TEMPLATES]}${COLOR_RESET}"
-    echo -e "${COLOR_YELLOW}3. ${LANG[NOTHING_TEMPLATES]}${COLOR_RESET}"
-    echo -e "${COLOR_YELLOW}4. ${LANG[SITE_CLONE_TEMPLATES]}${COLOR_RESET}"
-    echo -e ""
-    echo -e "${COLOR_YELLOW}0. ${LANG[EXIT]}${COLOR_RESET}"
-    echo -e ""
+# The interactive extension and panel use the same fixed catalog and transaction helper.
+selfsteal_helper_files() {
+    local dir="$1" file
+    command -v python3 >/dev/null || { echo "python3 is required" >&2; return 1; }
+    for file in selfsteal_site.py selfsteal_catalog.json; do
+        if [ -n "${LOCAL_SRC_DIR:-}" ] && [ -f "${LOCAL_SRC_DIR}/modules/$file" ]; then
+            cp "${LOCAL_SRC_DIR}/modules/$file" "$dir/$file" || return 1
+        else
+            curl -fsSL --connect-timeout 10 --max-time 60 "${SOURCE_BASE_URL}/src/modules/$file" -o "$dir/$file" || return 1
+        fi
+    done
+    python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$dir/selfsteal_site.py" || return 1
+    python3 -m json.tool "$dir/selfsteal_catalog.json" >/dev/null
+}
+
+# The CLI works locally or over the existing saved SSH connection, not a new credential store.
+selfsteal_run() (
+    local target="$1" action="$2" value="${3:-}" work rc=0 remote_cmd
+    work=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$work"' EXIT
+    selfsteal_helper_files "$work" || exit 1
+    case "$action" in
+        list|status|rollback) ;;
+        apply) ;;
+        upload)
+            [ -f "$value" ] || { echo "File not found" >&2; exit 1; }
+            case "${value,,}" in
+                *.zip) cp -- "$value" "$work/upload.zip" || exit 1; value=upload.zip ;;
+                *.html|*.htm) cp -- "$value" "$work/upload.html" || exit 1; value=upload.html ;;
+                *) echo "Use an HTML or ZIP file" >&2; exit 1 ;;
+            esac ;;
+        *) echo "Invalid action" >&2; exit 1 ;;
+    esac
+    if [ -z "$target" ]; then
+        cd "$work" || exit 1
+        if [[ "$action" == apply || "$action" == upload ]]; then
+            python3 selfsteal_site.py "$action" "$value"
+        else
+            python3 selfsteal_site.py "$action"
+        fi
+    else
+        # The command is a fixed script plus shell-quoted arguments; transfer exact known files.
+        load_remote_exec_module || exit 1
+        printf -v remote_cmd 'set -e; d=$(mktemp -d); trap '"'"'rm -rf -- "$d"'"'"' EXIT; tar -xf - -C "$d"; cd "$d"; python3 selfsteal_site.py %q' "$action"
+        if [[ "$action" == apply || "$action" == upload ]]; then
+            printf -v remote_cmd '%s %q' "$remote_cmd" "$value"
+        fi
+        tar -C "$work" -cf - . | re_run_host "$target" "bash -c $(printf '%q' "$remote_cmd")"
+    fi
+)
+
+selfsteal_catalog_pick() {
+    local source="$1" target="$2" selected
+    local -a entries
+    mapfile -t entries < <(selfsteal_run "" list | python3 -c 'import json,sys; print("\n".join(i["id"] for i in json.load(sys.stdin) if i["source"]==sys.argv[1]))' "$source")
+    if (( ${#entries[@]} == 0 )); then echo "Catalog unavailable"; return 1; fi
+    local i
+    for i in "${!entries[@]}"; do printf '%3d. %s\n' "$((i+1))" "${entries[i]#*:}"; done
+    reading "${LANG[ENTER_TEMPLATE_NUMBER]}" selected || return 0
+    [[ "$selected" =~ ^[0-9]+$ ]] && (( 10#$selected >= 1 && 10#$selected <= ${#entries[@]} )) || return 0
+    local template="${entries[$((10#$selected-1))]}"
+    printf '%s: %s (%s)\n' "${LANG[SELECT_TEMPLATE]}" "$template" "${target:-local}"
+    reading_yn "${LANG[SELFSTEAL_CONFIRM_APPLY]}" confirm || return 0
+    selfsteal_run "$target" apply "$template"
+}
+
+selfsteal_select_target() {
+    local -a targets=()
+    local pick i
+    SELFSTEAL_TARGET=""
+    if load_remote_exec_module; then
+        re_migrate_legacy
+        mapfile -t targets < <(re_targets_list)
+    fi
+    echo "0. ${LANG[SELFSTEAL_LOCAL_TARGET]}"
+    for i in "${!targets[@]}"; do
+        if re_target_load "${targets[i]}"; then
+            printf '%s. %s (%s@%s:%s)\n' "$((i+1))" "${RE_LABEL:-$RE_HOST}" "$RE_USER" "$RE_HOST" "$RE_PORT"
+        fi
+    done
+    reading "${LANG[SELFSTEAL_SELECT_TARGET]}" pick || return 1
+    if [[ "$pick" == 0 ]]; then return 0; fi
+    [[ "$pick" =~ ^[0-9]+$ ]] && (( 10#$pick >= 1 && 10#$pick <= ${#targets[@]} )) || return 1
+    re_target_load "${targets[$((10#$pick-1))]}" || return 1
+    SELFSTEAL_TARGET="$RE_HOST"
 }
 
 manage_selfsteal_templates() {
-    # The caller (the extensions menu) redraws itself once we return; a
-    # nested copy of the whole script here only added a detour through the
-    # main menu on the way back.
-    if [[ ! -d "/opt/remnawave" && ! -d "/opt/remnanode" ]]; then
-        echo -e "${COLOR_YELLOW}${LANG[NO_PANEL_NODE_INSTALLED]}${COLOR_RESET}"
-        sleep 2
-        return 0
-    fi
-
-    show_template_source_options
-    reading "${LANG[CHOOSE_TEMPLATE_OPTION]}" TEMPLATE_OPTION || return 0
-    case $TEMPLATE_OPTION in
-        1)
-            randomhtml "simple"
-            sleep 2
-            manage_selfsteal_templates
-            ;;
-        2)
-            randomhtml_choose "sni"
-            sleep 2
-            manage_selfsteal_templates
-            ;;
-        3)
-            randomhtml_choose "nothing"
-            sleep 2
-            manage_selfsteal_templates
-            ;;
-        4)
-            randomhtml_clone
-            sleep 2
-            manage_selfsteal_templates
-            ;;
-        0)
-            echo -e "${COLOR_YELLOW}${LANG[EXIT]}${COLOR_RESET}"
-            ;;
-        *)
-            echo -e "${COLOR_YELLOW}${LANG[INVALID_TEMPLATE_CHOICE]}${COLOR_RESET}"
-            sleep 2
-            manage_selfsteal_templates
-            ;;
-    esac
+    local TEMPLATE_OPTION target upload_path
+    selfsteal_select_target || return 0
+    target="$SELFSTEAL_TARGET"
+    while true; do
+        printf '\n%s: %s\n' "${LANG[SELFSTEAL_SELECT_TARGET]}" "${target:-local}"
+        printf '%s\n' "1. ${LANG[SIMPLE_WEB_TEMPLATES]}" "2. ${LANG[SNI_TEMPLATES]}" "3. ${LANG[NOTHING_TEMPLATES]}" \
+            "4. ${LANG[SITE_CLONE_TEMPLATES]} (${LANG[SELFSTEAL_LOCAL_TARGET]})" \
+            "5. ${LANG[SELFSTEAL_UPLOAD]}" "6. ${LANG[SELFSTEAL_STATUS]}" "7. ${LANG[SELFSTEAL_ROLLBACK]}" \
+            "8. ${LANG[SELFSTEAL_SELECT_TARGET]}" "0. ${LANG[EXIT]}"
+        reading "${LANG[CHOOSE_TEMPLATE_OPTION]}" TEMPLATE_OPTION || return 0
+        case "$TEMPLATE_OPTION" in
+            1) selfsteal_catalog_pick simple "$target" ;;
+            2) selfsteal_catalog_pick sni "$target" ;;
+            3) selfsteal_catalog_pick nothing "$target" ;;
+            4)
+                if [ -n "$target" ]; then echo "${LANG[SELFSTEAL_CLONE_LOCAL_ONLY]}"
+                else
+                    # Existing legacy cloning workflow is retained, not used by the panel catalog.
+                    echo "${LANG[SELFSTEAL_LEGACY_WARNING]}"
+                    reading_yn "${LANG[CONFIRM_PROMPT]}" confirm && randomhtml_clone
+                fi ;;
+            5)
+                reading "${LANG[SELFSTEAL_UPLOAD_PATH]}" upload_path || continue
+                reading_yn "${LANG[SELFSTEAL_CONFIRM_APPLY]}" confirm && selfsteal_run "$target" upload "$upload_path" ;;
+            6) selfsteal_run "$target" status ;;
+            7) reading_yn "${LANG[SELFSTEAL_CONFIRM_ROLLBACK]}" confirm && selfsteal_run "$target" rollback ;;
+            8) selfsteal_select_target && target="$SELFSTEAL_TARGET" ;;
+            0) return 0 ;;
+            *) echo "${LANG[INVALID_TEMPLATE_CHOICE]}" ;;
+        esac
+        sleep 1
+    done
 }
 
 randomhtml_start_spinner() {

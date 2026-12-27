@@ -45,22 +45,69 @@ cb_pick_client() {
     echo -e "    ${COLOR_GRAY}${LANG[CB_CLIENT_XRAY_HINT]}${COLOR_RESET}"
     echo -e "${COLOR_YELLOW}2. ${COLOR_WHITE}${LANG[CB_CLIENT_MIHOMO]}${COLOR_RESET}"
     echo -e "    ${COLOR_GRAY}${LANG[CB_CLIENT_MIHOMO_HINT]}${COLOR_RESET}"
+    echo -e "${COLOR_YELLOW}3. ${COLOR_WHITE}${LANG[CB_AUTO_TITLE]}${COLOR_RESET}"
+    echo -e "    ${COLOR_GRAY}${LANG[CB_AUTO_HINT]}${COLOR_RESET}"
     echo -e ""
     echo -e "${COLOR_YELLOW}0. ${LANG[EXIT]}${COLOR_RESET}"
     echo -e ""
     local pick
-    reading "$(printf "${LANG[MANAGE_PANEL_NODE_PROMPT]}" 2)" pick || { echo -e "${COLOR_YELLOW}${LANG[CB_ABORTED]}${COLOR_RESET}"; return 1; }
+    reading "$(printf "${LANG[MANAGE_PANEL_NODE_PROMPT]}" 3)" pick || { echo -e "${COLOR_YELLOW}${LANG[CB_ABORTED]}${COLOR_RESET}"; return 1; }
     case "$pick" in
         1) CB_CLIENT="xray"; return 0 ;;
         2) CB_CLIENT="mihomo"; return 0 ;;
+        3) CB_CLIENT="auto"; return 0 ;;
         0) echo -e "${COLOR_YELLOW}${LANG[CB_ABORTED]}${COLOR_RESET}"; return 1 ;;
         *)
-            printf "${COLOR_YELLOW}${LANG[MANAGE_PANEL_NODE_INVALID_CHOICE]}${COLOR_RESET}\n" 2
+            printf "${COLOR_YELLOW}${LANG[MANAGE_PANEL_NODE_INVALID_CHOICE]}${COLOR_RESET}\n" 3
             sleep 1
             cb_pick_client
             return $?
             ;;
     esac
+}
+
+# Dynamic additive auto-balancer: server renders it on every user's XRAY_JSON
+# response, using only hosts already authorized for that request.
+# Unlike the legacy wizard this path never mutates hosts, squads or nodes.
+cb_auto_balancer_toggle() {
+    local response uuid enabled target body
+    response=$(cb_api GET "/api/subscription-templates?_=$(date +%s)")
+    uuid=$(printf '%s' "$response" | jq -r '.response.templates[]? | select(.templateType == "XRAY_JSON" and .name == "Default") | .uuid' | head -n1)
+    [ -n "$uuid" ] || { err_msg "${LANG[CB_AUTO_UNSUPPORTED]}"; return 1; }
+    response=$(cb_api GET "/api/subscription-templates/$uuid")
+    if ! printf '%s' "$response" | jq -e '.response.supportsClientAutoBalancer == true and (.response.templateJson | type == "object")' >/dev/null; then
+        err_msg "${LANG[CB_AUTO_UNSUPPORTED]}"
+        return 1
+    fi
+    enabled=$(printf '%s' "$response" | jq -r '.response.templateJson.remnawave.autoBalancer == true')
+    target=true
+    [ "$enabled" = true ] && target=false
+    if [ "$target" = true ] && printf '%s' "$response" | jq -e '.response.templateJson.remnawave | (.injectHosts != null or .addVirtualHostAsOutbound == true)' >/dev/null; then
+        err_msg "${LANG[CB_AUTO_ADVANCED]}"
+        return 1
+    fi
+    if [ "$target" = true ]; then
+        reading_yn "${LANG[CB_AUTO_ENABLE]}" confirm_auto || return 0
+    else
+        reading_yn "${LANG[CB_AUTO_DISABLE]}" confirm_auto || return 0
+    fi
+    # Re-read after confirmation to avoid overwriting settings edited meanwhile.
+    response=$(cb_api GET "/api/subscription-templates/$uuid")
+    body=$(printf '%s' "$response" | jq -ce --argjson target "$target" --argjson previous "$enabled" '
+        .response
+        | select(.supportsClientAutoBalancer == true and (.templateJson | type == "object"))
+        | select((.templateJson.remnawave.autoBalancer == true) == $previous)
+        | select($target == false or (.templateJson.remnawave | (.injectHosts == null and .addVirtualHostAsOutbound != true)))
+        | {uuid, templateJson: (.templateJson
+            | if $target then .remnawave.autoBalancer = true
+              else del(.remnawave.autoBalancer) | if .remnawave == {} then del(.remnawave) else . end end)}
+    ') || { err_msg "${LANG[CB_AUTO_CONFLICT]}"; return 1; }
+    response=$(cb_api PATCH "/api/subscription-templates" "$body")
+    if ! printf '%s' "$response" | jq -e --argjson target "$target" '.response.supportsClientAutoBalancer == true and (.response.templateJson.remnawave.autoBalancer == true) == $target' >/dev/null; then
+        err_msg "${LANG[CB_AUTO_CONFLICT]}"
+        return 1
+    fi
+    step_ok "${LANG[CB_AUTO_OK]}"
 }
 
 # --- mihomo: группа в Default MIHOMO шаблоне -------------------------------------------
@@ -1109,6 +1156,11 @@ cb_setup() {
     cb_fetch_profiles || return 1
     cb_fetch_hosts || return 1
     cb_pick_client || return 1
+
+    if [ "$CB_CLIENT" = "auto" ]; then
+        cb_auto_balancer_toggle
+        return $?
+    fi
 
     if [ "$CB_CLIENT" = "mihomo" ]; then
         cb_mh_setup || return 1

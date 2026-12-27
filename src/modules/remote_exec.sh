@@ -94,6 +94,7 @@ re_target_load() {
     RE_KEY=$(sed -n 's|^key=||p' "$file" | head -n1)
     RE_LABEL=$(sed -n 's|^label=||p' "$file" | head -n1)
     RE_OVERLAY=$(sed -n 's|^overlay=||p' "$file" | head -n1)
+    RE_PANEL_ADDRESS=$(sed -n 's|^panel_address=||p' "$file" | head -n1)
     [ -n "$RE_HOST" ] && [ -n "$RE_KEY" ]
 }
 
@@ -120,16 +121,17 @@ re_host_field() {
 # rode along (add_node printed access details of the wrong machine).
 re_target_load_by_host() {
     local want="$1" name
-    RE_HOST=""; RE_PORT=""; RE_USER=""; RE_KEY=""; RE_LABEL=""; RE_OVERLAY=""
+    RE_HOST=""; RE_PORT=""; RE_USER=""; RE_KEY=""; RE_LABEL=""; RE_OVERLAY=""; RE_PANEL_ADDRESS=""
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        if re_target_load "$name" && { [ "$RE_HOST" = "$want" ] || { [ -n "$RE_OVERLAY" ] && [ "$RE_OVERLAY" = "$want" ]; }; }; then
+        if re_target_load "$name" && { [ "$RE_HOST" = "$want" ] || { [ -n "$RE_OVERLAY" ] && [ "$RE_OVERLAY" = "$want" ]; } ||
+                { re_is_managed_key "$RE_KEY" && [ -n "$RE_PANEL_ADDRESS" ] && [ "$RE_PANEL_ADDRESS" = "${want,,}" ]; }; }; then
             return 0
         fi
     done < <(re_targets_list)
     # The loop probes every file with re_target_load; without a final reset a
     # miss would leave the LAST examined target sitting in RE_*.
-    RE_HOST=""; RE_PORT=""; RE_USER=""; RE_KEY=""; RE_LABEL=""; RE_OVERLAY=""
+    RE_HOST=""; RE_PORT=""; RE_USER=""; RE_KEY=""; RE_LABEL=""; RE_OVERLAY=""; RE_PANEL_ADDRESS=""
     return 1
 }
 
@@ -243,6 +245,24 @@ re_pubkey() {
     return 1
 }
 
+# Keys created by the web enrollment wizard are tied to the independently
+# verified Ed25519 host fingerprint; do not silently TOFU them through rr.
+re_is_managed_key() {
+    local key="$1" base
+    base=${key##*/}
+    { [[ "$base" =~ ^remnawave-bridge-[a-f0-9]{24}$ ]] ||
+        [[ "$base" =~ ^rwx-bridge-[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; } && [ "$key" = "$RE_KEY_DIR/$base" ]
+}
+
+re_hostkey_options() {
+    if re_is_managed_key "$1"; then
+        RE_PIN_OPTS=(-F /dev/null -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null
+            -o HostKeyAlgorithms=ssh-ed25519 -o UpdateHostKeys=no -o ClearAllForwardings=yes)
+    else
+        RE_PIN_OPTS=(-o StrictHostKeyChecking=accept-new)
+    fi
+}
+
 # Silent publickey probe: BatchMode keeps it from ever waiting on a prompt.
 # -n keeps ssh from draining the caller's stdin — a probe that ate the input
 # stream left every later read in the interactive setup at EOF (seen live: a piped
@@ -251,11 +271,13 @@ re_try_key() {
     local host="$1" port="$2" user="$3" key="$4"
     [ -r "$key" ] || return 1
     re_ensure_dirs
+    local -a RE_PIN_OPTS=()
+    re_hostkey_options "$key"
     ssh -n -i "$key" -p "$port" \
         -o BatchMode=yes \
         -o ConnectTimeout=8 \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-        -o StrictHostKeyChecking=accept-new \
+        "${RE_PIN_OPTS[@]}" \
         -o UserKnownHostsFile="$RE_KNOWN_HOSTS" \
         -o IdentitiesOnly=yes \
         "$user@$host" true >/dev/null 2>&1
@@ -266,7 +288,9 @@ re_try_key() {
 # already automated is the most likely to accept the same key again.
 re_candidate_keys() {
     {
-        sed -n 's|^key=||p' "$RE_CONF_DIR"/*.target 2>/dev/null
+        sed -n 's|^key=||p' "$RE_CONF_DIR"/*.target 2>/dev/null | while IFS= read -r candidate; do
+            re_is_managed_key "$candidate" || printf '%s\n' "$candidate"
+        done
         printf '%s\n' "$RE_KEY_FILE"
         printf '%s\n' /root/.ssh/id_ed25519 /root/.ssh/id_ecdsa /root/.ssh/id_rsa
     } | awk 'NF && !seen[$0]++'
@@ -572,11 +596,13 @@ re_bootstrap() {
 re_ssh_run() {
     re_is_configured || return 1
     re_ensure_dirs
+    local -a RE_PIN_OPTS=()
+    re_hostkey_options "$RE_KEY"
     ssh -i "$RE_KEY" -p "$RE_PORT" \
         -o BatchMode=yes \
         -o ConnectTimeout=10 \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-        -o StrictHostKeyChecking=accept-new \
+        "${RE_PIN_OPTS[@]}" \
         -o UserKnownHostsFile="$RE_KNOWN_HOSTS" \
         -o IdentitiesOnly=yes \
         "$RE_USER@$RE_HOST" "$@"
@@ -609,11 +635,13 @@ re_run_host_n() {
     re_target_load_by_host "$host" || return 2
     re_is_configured || return 1
     re_ensure_dirs
+    local -a RE_PIN_OPTS=()
+    re_hostkey_options "$RE_KEY"
     ssh -n -i "$RE_KEY" -p "$RE_PORT" \
         -o BatchMode=yes \
         -o ConnectTimeout=10 \
         -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
-        -o StrictHostKeyChecking=accept-new \
+        "${RE_PIN_OPTS[@]}" \
         -o UserKnownHostsFile="$RE_KNOWN_HOSTS" \
         -o IdentitiesOnly=yes \
         "$RE_USER@$RE_HOST" "$@"
@@ -779,7 +807,7 @@ re_run_menu() {
 
 # Key kind for the status line: our service key vs the operator's own file.
 re_key_kind() {
-    if [ "$RE_KEY" = "$RE_KEY_FILE" ]; then
+    if [ "$RE_KEY" = "$RE_KEY_FILE" ] || re_is_managed_key "$RE_KEY"; then
         echo "${LANG[RE_KEY_KIND_OWN]}"
     else
         printf "${LANG[RE_KEY_KIND_CUSTOM]}" "$RE_KEY"
@@ -805,10 +833,22 @@ re_rename_target() {
 # Revoke the currently loaded target: drop our line on that box, forget the
 # pairing. The shared local key survives while any other target still uses it.
 re_revoke_target() {
-    local host="$RE_HOST" name marker esc
+    local host="$RE_HOST" name marker esc managed=0 failed=0
     name=$(re_target_name "$RE_HOST" "$RE_PORT")
 
-    if [ "$RE_KEY" = "$RE_KEY_FILE" ] && [ -s "$RE_KEY_FILE.pub" ]; then
+    if re_is_managed_key "$RE_KEY"; then
+        managed=1
+        marker=${RE_KEY##*/}
+        # Earlier independently verified Baget enrollments use a distinct
+        # IP-based key filename and comment. Escape dots for the exact suffix.
+        [[ "$marker" == rwx-bridge-* ]] && marker="rwx-baget-${marker#rwx-bridge-}"
+        esc=${marker//./\\.}
+        # Match the precise comment; never revoke another authorized key.
+        step_do "${LANG[RE_REVOKING]}"
+        if ! re_ssh_run "set -eu; umask 077; test ! -L /root/.ssh/authorized_keys; test ! -L /root/.ssh/.rwx-bridge-enrollment.lock; flock -x /root/.ssh/.rwx-bridge-enrollment.lock sed -i '/ ${esc}\$/d' /root/.ssh/authorized_keys"; then
+            failed=1
+        fi
+    elif [ "$RE_KEY" = "$RE_KEY_FILE" ] && [ -s "$RE_KEY_FILE.pub" ]; then
         marker=$(awk '{print $3}' "$RE_KEY_FILE.pub")
         esc=${marker//./\\.}
         step_do "${LANG[RE_REVOKING]}"
@@ -822,6 +862,19 @@ re_revoke_target() {
 
     rm -f "${RE_CONF_DIR}/${name}.target"
     [ "$(cat "$RE_ACTIVE_FILE" 2>/dev/null)" = "$name" ] && rm -f "$RE_ACTIVE_FILE"
+
+    if [ "$managed" = 1 ]; then
+        # A dedicated key is never shared by the wizard; preserve it if an
+        # operator explicitly reused it for another rr target, otherwise erase
+        # the private key even if remote removal couldn't be confirmed.
+        if ! grep -Fxq -- "key=$RE_KEY" "$RE_CONF_DIR"/*.target 2>/dev/null; then
+            rm -f -- "$RE_KEY" "$RE_KEY.pub"
+        fi
+        if [ "$failed" = 1 ]; then
+            echo -e "${COLOR_YELLOW}$(printf "${LANG[RE_REVOKE_REMOTE_FAIL]}" "$host" "$marker")${COLOR_RESET}"
+            return 1
+        fi
+    fi
 
     # The key dir also holds known_hosts with every target's baseline; it goes
     # only when the last target is gone — wiping it early makes the next

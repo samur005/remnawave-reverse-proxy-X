@@ -1,0 +1,4 @@
+services:
+  remnawave:
+    volumes:
+      - /run/remnawave-maintenance:/run/remnawave-maintenance:ro

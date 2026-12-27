@@ -1,5 +1,5 @@
 #!/bin/bash
-SCRIPT_VERSION="3.8.4-x.14"
+SCRIPT_VERSION="3.8.4-x.15"
 UPDATE_AVAILABLE=false
 DIR_REMNAWAVE="/usr/local/remnawave_reverse/"
 LANG_FILE="${DIR_REMNAWAVE}selected_language"
@@ -2114,6 +2114,27 @@ load_netbird_module() { load_module "netbird" "modules" "${1:-false}"; }
 load_client_balancer_module() { load_module "client_balancer" "modules" "${1:-false}"; }
 load_subscription_rules_module() { load_module "subscription_rules" "modules" "${1:-false}"; }
 
+# Local unpublished extension bundle: execute only the scoped commands, using
+# its adjacent trusted src/ tree, without replacing the installed updater.
+if [ "${RRP_LOCAL_EXTENSIONS:-}" = 1 ]; then
+    [ "$EUID" = 0 ] && [ -n "$LOCAL_SRC_DIR" ] || exit 1
+    case "$(cat "$LANG_FILE" 2>/dev/null || true)" in
+        2) set_language ru ;;
+        *) set_language en ;;
+    esac
+    case "${1:-}" in
+        selfsteal)
+            load_selfsteal_templates_module || exit 1
+            selfsteal_run "" "${2:-status}" "${3:-}"
+            exit $? ;;
+        bridge-plan|bridge-apply)
+            load_server_routing_module || exit 1
+            sr_wizard_run "${1#bridge-}" "${@:2}"
+            exit $? ;;
+        *) echo "rrx-local supports selfsteal and bridge-plan/bridge-apply only"; exit 1 ;;
+    esac
+fi
+
 detect_broken_ipv6
 
 check_root
@@ -2148,6 +2169,22 @@ if [ "${1:-}" = "--bootstrap-packages" ]; then
     install_packages
     exit $?
 fi
+
+# Local, non-interactive interface for SelfSteal static site operations.
+if [ "${1:-}" = "selfsteal" ]; then
+    load_selfsteal_templates_module || exit 1
+    selfsteal_run "" "${2:-status}" "${3:-}"
+    exit $?
+fi
+
+# Browser bridge wizard hands off to the panel terminal by immutable node UUID.
+case "${1:-}" in
+    bridge-plan|bridge-apply)
+        load_server_routing_module || exit 1
+        sr_wizard_run "${1#bridge-}" "${@:2}"
+        exit $?
+        ;;
+esac
 
 check_update_status
 show_menu

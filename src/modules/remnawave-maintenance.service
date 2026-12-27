@@ -1,0 +1,22 @@
+[Unit]
+Description=Remnawave X local host maintenance
+After=docker.service
+Requires=docker.service
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=remnawave-maintenance
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+StateDirectory=remnawave-maintenance
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 -B /opt/remnawave-maintenance/ops_daemon.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+[Install]
+WantedBy=multi-user.target
