@@ -308,10 +308,15 @@ def install_remote(remote,snap,r,x,ident,body):
     owner=f'rwx-node-{ident}'
     src=r["source"]; sshport=r["sshport"]
     commands=f'''umask 077
-mkdir /opt/remnanode
+mkdir -m 700 /opt/remnanode
+[ "$(stat -c '%u:%a' /opt/remnanode)" = 0:700 ]
+install -m 600 /dev/null /opt/remnanode/.rwx-install-owner
+[ "$(stat -c '%u:%a' /opt/remnanode/.rwx-install-owner)" = 0:600 ]
 printf '%s\\n' {owner} > /opt/remnanode/.rwx-install-owner
 cd /opt/remnanode
-mkdir logs
+mkdir -m 700 logs
+install -m 600 /dev/null docker-compose.yml
+[ "$(stat -c '%u:%a' docker-compose.yml)" = 0:600 ]
 printf '%s' {shlex.quote(b64(body))} | base64 -d > docker-compose.yml
 '''
     if snap["selfsteal"]:

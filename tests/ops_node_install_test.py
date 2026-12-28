@@ -104,6 +104,9 @@ class NodeInstallTests(unittest.TestCase):
         self.assertEqual(json.loads(body)['services']['remnanode']['pull_policy'],'never')
         n.install_remote(self.remote,snap,self.pre,self.x,ident,body)
         self.assertNotIn('remnanode pull >/dev/null',self.remote.commands[-1][0])
+        self.assertIn('mkdir -m 700 /opt/remnanode',self.remote.commands[-1][0])
+        self.assertIn('install -m 600 /dev/null docker-compose.yml',self.remote.commands[-1][0])
+        self.assertLess(self.remote.commands[-1][0].index('install -m 600 /dev/null docker-compose.yml'),self.remote.commands[-1][0].index('base64 -d > docker-compose.yml'))
 
     def test_preflight_has_no_remote_writes(self):
         remote=self.remote
