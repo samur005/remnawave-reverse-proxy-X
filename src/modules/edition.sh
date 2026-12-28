@@ -103,11 +103,37 @@ RWX_MANIFEST
         curl -fsS --max-time 2 --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health >/dev/null; then
         return 0
     fi
+    # First fetch the immutable commit archive; extract only individually
+    # whitelisted paths to our private directory. No archive paths are created.
+    # Per-file hashes, not the transport/mirror, are the trust boundary.
+    local archive_ok=0 mirror_url got prefix
+    prefix="remnawave-reverse-proxy-X-$RWX_MAINTENANCE_COMMIT/src/modules"
+    if curl -fLsS --retry 2 --connect-timeout 10 --max-time 120 \
+        --proto '=https' --proto-redir '=https' \
+        "https://codeload.github.com/samur005/remnawave-reverse-proxy-X/tar.gz/$RWX_MAINTENANCE_COMMIT" \
+        -o "$work/source.tar.gz"; then
+        archive_ok=1
+    fi
     while read -r sha file; do
         [[ "$file" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
-        curl -fLsS --retry 2 --connect-timeout 10 --max-time 120 \
-            "https://raw.githubusercontent.com/samur005/remnawave-reverse-proxy-X/$RWX_MAINTENANCE_COMMIT/src/modules/$file" -o "$work/$file" || return 1
-        printf '%s  %s\n' "$sha" "$work/$file" | sha256sum -c - >/dev/null || return 1
+        if [ "$archive_ok" = 1 ] &&
+            tar -xOzf "$work/source.tar.gz" "$prefix/$file" > "$work/$file" &&
+            printf '%s  %s\n' "$sha" "$work/$file" | sha256sum -c - >/dev/null 2>&1; then
+            continue
+        fi
+        got=0
+        for mirror_url in \
+            "https://raw.githubusercontent.com/samur005/remnawave-reverse-proxy-X/$RWX_MAINTENANCE_COMMIT/src/modules/$file" \
+            "https://github.com/samur005/remnawave-reverse-proxy-X/raw/$RWX_MAINTENANCE_COMMIT/src/modules/$file" \
+            "https://cdn.jsdelivr.net/gh/samur005/remnawave-reverse-proxy-X@$RWX_MAINTENANCE_COMMIT/src/modules/$file"; do
+            if curl -fLsS --retry 2 --connect-timeout 10 --max-time 120 \
+                --proto '=https' --proto-redir '=https' "$mirror_url" -o "$work/$file" &&
+                printf '%s  %s\n' "$sha" "$work/$file" | sha256sum -c - >/dev/null 2>&1; then
+                got=1
+                break
+            fi
+        done
+        [ "$got" = 1 ] || { echo "Unable to verify pinned maintenance file: $file" >&2; return 1; }
     done < "$work/SHA256SUMS"
     bash "$work/ops-install.sh" --install
 )

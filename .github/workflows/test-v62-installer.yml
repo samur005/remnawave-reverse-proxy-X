@@ -1,4 +1,4 @@
-name: Verify the exact Remnawave X V62 installer release assets (final RC5, verified archive pins)
+name: Verify the exact Remnawave X V62 installer release assets (final RC5, verified archive pins) (immutable archive and mirror fallback)
 on:
   push:
     branches: [release/v62-installer]
