@@ -114,11 +114,33 @@ done
 docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 GET rwx-fixture-persisted | grep -Fx release-only
 
 api() { curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock -H 'Content-Type: application/json' --data "$1" http://localhost/execute; }
+# Bounded diagnostic distinguishes fixture/service setup from actual backup failure.
+PYTHONPATH=/opt/remnawave-maintenance python3 - <<'PY_CHECK'
+import ops_backup_checker as backup,ops_restore_entry as restore
+with restore.non_restore_guard():
+    assert backup._backup_installed()
+    assert backup._prepare_dir(True)
+    assert backup._db_size()>0
+print('ROOT_BACKUP_PREFLIGHT_OK')
+PY_CHECK
 job=$(api '{"action":"backup.create","payload":{},"confirm":true}' | jq -er '.result.jobId')
 for i in {1..100}; do
   status=$(api "{\"action\":\"job.status\",\"payload\":{\"id\":\"$job\"}}")
   if jq -e '.result.state == "succeeded"' <<<"$status" >/dev/null; then break; fi
-  if jq -e '.result.state == "failed"' <<<"$status" >/dev/null; then echo 'Backup failed' >&2; exit 1; fi
+  if jq -e '.result.state == "failed"' <<<"$status" >/dev/null; then
+    echo 'Backup failed' >&2
+    jq -r '.result.error // "Unknown"' <<<"$status"
+    PYTHONPATH=/opt/remnawave-maintenance python3 - <<'PY_DIAG'
+import ops_backup_checker as backup,ops_restore_entry as restore
+try:
+    with restore.non_restore_guard():
+        result=backup.dispatch('backup.create',{})
+    print('Direct backup diagnostic:',result.get('status'),result.get('pgRestoreList'))
+except Exception as error:
+    print('Direct backup diagnostic error:',type(error).__name__,str(error))
+PY_DIAG
+    exit 1
+  fi
   sleep 2
 done
 jq -e '.result.state == "succeeded" and .result.result.status == "ok" and .result.result.pgRestoreList == true' <<<"$status"
