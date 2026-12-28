@@ -5,6 +5,7 @@ install_panel_node_caddy() {
     load_edition_module || return 1
     prompt_remn_edition || return 1
     prepare_remn_panel_assets || return 1
+    prepare_remn_node_image || return 1
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
@@ -223,12 +224,13 @@ services:
 
   remnawave:
     image: ${REMN_BACKEND_IMAGE}
+    ${RWX_BACKEND_PULL_LINE}
     container_name: remnawave
     hostname: remnawave
     <<: [*common, *logging, *env, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
-${RWX_PALETTE_MOUNT}
+${RWX_MAINTENANCE_MOUNT}
     ports:
       - '127.0.0.1:3000:\${APP_PORT:-3000}'
       - '127.0.0.1:3001:\${METRICS_PORT:-3001}'
@@ -251,6 +253,7 @@ ${RWX_PALETTE_MOUNT}
     <<: [*common, *logging, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
+${RWX_CACHE_MOUNT}
     command: >
       valkey-server
       --save ""
@@ -309,6 +312,7 @@ ${RWX_PALETTE_MOUNT}
 
   remnanode:
     image: ${REMN_NODE_IMAGE}
+    ${RWX_NODE_PULL_LINE}
     container_name: remnanode
     hostname: remnanode
     <<: [*common, *logging]
@@ -346,6 +350,7 @@ volumes:
     name: valkey-socket
     driver: local
     external: false
+${RWX_CACHE_VOLUME}
   caddy_data:
     name: caddy_data
     driver: local

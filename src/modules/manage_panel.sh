@@ -448,6 +448,13 @@ update_panel_node() {
             echo -e "${COLOR_RED}${LANG[UPDATE_CUSTOM_OVERRIDE_BLOCKS]}${COLOR_RESET}"
             continue
         fi
+        if [ "$REMN_EDITION" = "custom" ] &&
+            grep -Fq "image: $REMN_NODE_X" "$dir/docker-compose.yml" &&
+            ! grep -Fxq "$REMN_NODE_X" <<<"$images_before"; then
+            restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+            echo -e "${COLOR_RED}${LANG[UPDATE_CUSTOM_OVERRIDE_BLOCKS]}${COLOR_RESET}"
+            continue
+        fi
         if [ -n "$images_before" ]; then
             before=$(echo "$images_before" | xargs -I {} docker images -q {} | sort -u)
         else

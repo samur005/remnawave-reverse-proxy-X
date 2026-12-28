@@ -3,7 +3,8 @@
 
 install_node_caddy() {
     command -v load_edition_module >/dev/null 2>&1 && load_edition_module
-    prompt_remn_edition
+    prompt_remn_edition || return 1
+    prepare_remn_node_image || return 1
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
@@ -85,6 +86,7 @@ services:
 
     remnanode:
       image: ${REMN_NODE_IMAGE}
+      ${RWX_NODE_PULL_LINE}
       container_name: remnanode
       hostname: remnanode
       <<: [*common, *logging]
@@ -143,7 +145,7 @@ installation_node_caddy() {
     check_node_not_running
     check_port_443_free
     echo -e "${COLOR_YELLOW}${LANG[INSTALLING_NODE]}${COLOR_RESET}"
-    install_node_caddy
+    install_node_caddy || return 1
 
     ufw allow 80/tcp comment 'HTTP' > /dev/null 2>&1
     ufw allow from $PANEL_IP to any port 2222 > /dev/null 2>&1

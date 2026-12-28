@@ -212,12 +212,13 @@ services:
 
   remnawave:
     image: ${REMN_BACKEND_IMAGE}
+    ${RWX_BACKEND_PULL_LINE}
     container_name: remnawave
     hostname: remnawave
     <<: [*common, *logging, *env, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
-${RWX_PALETTE_MOUNT}
+${RWX_MAINTENANCE_MOUNT}
     ports:
       - '127.0.0.1:3000:\${APP_PORT:-3000}'
       - '127.0.0.1:3001:\${METRICS_PORT:-3001}'
@@ -240,6 +241,7 @@ ${RWX_PALETTE_MOUNT}
     <<: [*common, *logging, *networks]
     volumes:
       - valkey-socket:/var/run/valkey
+${RWX_CACHE_MOUNT}
     command: >
       valkey-server
       --save ""
@@ -339,6 +341,7 @@ volumes:
     name: valkey-socket
     driver: local
     external: false
+${RWX_CACHE_VOLUME}
 EOL
 
     cat > /opt/remnawave/nginx.conf <<EOL

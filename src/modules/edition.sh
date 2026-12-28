@@ -5,8 +5,8 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.36@sha256:66b178216f9bc97de05b2ce55d20bc80031da703bdee022090cc25dfcfb786d6"
-REMN_NODE_X="ghcr.io/samur005/node-x:latest"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-rc4"
+REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
 REMN_EDITION="${REMN_EDITION:-}"
@@ -14,56 +14,125 @@ REMN_BACKEND_IMAGE="${REMN_BACKEND_IMAGE:-$REMN_BACKEND_OFFICIAL}"
 REMN_NODE_IMAGE="${REMN_NODE_IMAGE:-$REMN_NODE_OFFICIAL}"
 REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
-# The UI was built and verified against this exact multi-platform backend.
-RWX_PALETTE_BASE="$REMN_BACKEND_X"
-RWX_PALETTE_ARCHIVE="https://raw.githubusercontent.com/samur005/frontend-X/c144af3b00e74e43c3ef7229a7763036e4f43fc6/palette-frontend.tar.gz"
-RWX_PALETTE_SHA256="aeea8bd5e6a56882a027d224c66e6159686303726ac5f13aca4a2489a706fed8"
-RWX_MENU_ARCHIVE="https://raw.githubusercontent.com/samur005/frontend-X/f53e4b622e3fd239caa14aafabdb00b1088c96cf/menu-overlay.tar.gz"
-RWX_MENU_SHA256="a3f5c1a38d9e5b815538ba4fbb7cd6a9d2ff4dd234eaa0c76d6b89020f633c8d"
-RWX_PALETTE_ENTRY="index-DPx8X4RT.js"
-RWX_PALETTE_ROOT="/opt/remnawave-x-ui"
 
-rwx_stage_palette() (
-    local target="$1" work cid=""
-    if [ -f "$target/.rwx-palette-ready" ] && [ -s "$target/index.html" ] &&
-        [ -s "$target/assets/${RWX_PALETTE_ENTRY}" ]; then
+# These pins are generated only after public release archive verification.
+RWX_BACKEND_ID="sha256:059bd60a969211729c0421fb422f8011c83c2a69fe9aa166badb1f8556ba15b8"
+RWX_BACKEND_CONFIG="sha256:5a2ed311c367b1c7e519166f9f71d630e60e0fcd172089103bb4bdb995732e4b"
+RWX_BACKEND_SHA="6b6f40b9f1656d7cf1628b457ac2a1f8c824bdbee5041faaba351858d505bfad"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-rc4/image-3.4.11-x.37-v62-rc4-linux-amd64.tar.gz"
+RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
+RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
+RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
+RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
+RWX_MAINTENANCE_COMMIT="6f4bc0fbbdd6931421758130357762929f8d866d"
+
+rwx_load_verified_image() (
+    set -euo pipefail
+    umask 077
+    local image="$1" id="$2" url="$3" sha="$4" config_id="${5:-$2}" work found
+    [[ "$id" =~ ^sha256:[a-f0-9]{64}$ && "$config_id" =~ ^sha256:[a-f0-9]{64}$ && "$sha" =~ ^[a-f0-9]{64}$ ]] || return 1
+    [[ "$url" == https://github.com/samur005/*/releases/download/* ]] || return 1
+    [ "$(uname -m)" = x86_64 ] || { echo "Remnawave X release supports amd64 only" >&2; return 1; }
+    found="$(docker image inspect --format '{{.Id}}' "$image" 2>/dev/null || true)"
+    [ "$found" != "$id" ] && [ "$found" != "$config_id" ] || return 0
+    [ -z "$found" ] || { echo "Refusing to overwrite an unexpected local image: $image" >&2; return 1; }
+    work="$(mktemp -d)" || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    curl -fL --retry 3 --connect-timeout 20 --max-time 1800 --proto '=https' --proto-redir '=https' "$url" -o "$work/image.tar.gz" || return 1
+    printf '%s  %s\n' "$sha" "$work/image.tar.gz" | sha256sum -c - || return 1
+    gzip -t "$work/image.tar.gz" || return 1
+    docker load -i "$work/image.tar.gz" || return 1
+    found="$(docker image inspect --format '{{.Id}}' "$image")" || return 1
+    [ "$found" = "$id" ] || [ "$found" = "$config_id" ]
+)
+
+rwx_install_verified_maintenance() (
+    set -euo pipefail
+    umask 077
+    [[ "$RWX_MAINTENANCE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || return 1
+    local work file
+    work=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$work"' EXIT
+    cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
+d93ef6da0090205c53a623b6e36cb386f1feba096678b7aed09b653f60e9dca3  ops-install.sh
+6cdd061ca4f83734c97ad9708a86f98861d2b8b7b8744cf6f434c2f63fe2a398  ops_daemon.py
+5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
+0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
+ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
+3645ed631264c87c0625b1aa26e8b5cda307183d3d772560901bc91261122687  ops_bridge.py
+fa1001a2b28f2d4a1cd593621ca2f0239b5bf655bac400707519fd31155e6172  ops_reverse_cascade.py
+02027ce43e0a895d1bbeb3a51c4f817dea8c0b1936c1df334fc5cab30e8cfca7  ops_ssh_enrollment.py
+2a63c499de0ae517f73401d0f7f85ff34ea13fe07c2e5476b67e82b5223b7f70  ops_node_install.py
+6ce2e5aebd459f11ea65af92c2feea5bf08a4c1721991a21e51a83c8862becd9  ops_warp.py
+236f1438d61a0f906ea44e00b89876d5455bf439423d0ed13d8bb266519f1c33  ops_warp_remote.py
+5c2d212066b611fb430b1a4641e593b03d2443d451e48e2244ab9d6992d86e6a  ops_subscription_rules.py
+aaddb98d034753cd59631680b9dcd8def5f6cc70b7c086a304f7f7320e8ec9ea  ops_subscription_presets.py
+d65713efe85e135ca8e0a314aa70e0e4bef162451e6ab6eb046d9bfdd44adf8f  ops_subscription_page.py
+d8eb317ece99ade8f47c5c1be00ac031798f7294eafadad357d4dcf62c04e71e  ops_subscription_themes.py
+0ed866aebf9e8aaf587319d2dc245fff4df1d235f6839d75e10a8dc291d51f91  ops_telegram_backup.py
+791baa09f329df640e3633900cfa612a7bd36cf76054f94418480493a3521c45  ops_backup_restore.py
+fad659eabe966d362b1c3fe9998a5f06f4a2f272d2a4444f0e2541c5ea799587  ops_restore_live.py
+57b57637d8381c3b5c3c7a6cbb9d2a400acc1b281f9e3816c169836317000637  ops_restore_entry.py
+238c0ebf4feea5e487c35001f587b3b8436595e4297e626f3ffe7136297b177e  ops_restore_ingress.py
+b34a372350b178adff734c9bbbf5635c9bf5632beeb19326123ede4c40def195  ops_restore_postgres.py
+6785ef9047a62a00686b063326494605aea732c60f3d7e6529aa3fb77d7d1d66  ops_restore_cache.py
+457debbd4d5b4e74fba4c9adf4daf07e0a6af1861c6d874488c7202c0261555e  ops_restore_coordinator.py
+bd1352d4e75ec5ac60dab62b700a1e5a1883feb3664610b4c0da63d2705ea202  ops_restore_transaction.py
+cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_cache_snapshot.py
+1fc508e917a96de30819f6aa3433181ec6bfd4db5feff29870a1232c81aea73c  ops_restore_stock_adapter.py
+5543ba471b438d1f46f00d1ff6392cd192327c841d144a0df3c4e12d96b271e1  ops_restore_cache_migration_plan.py
+7cefb47944fdec7067b50d897b41fdfd666db4c0d8bbf942741d01dcadf36c2b  ops_restore_seed_guard.py
+131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029  ops_orion_index.html
+ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
+RWX_MANIFEST
+    # Reinstall preflight and actual installation can invoke this twice.
+    # Reuse only a byte-exact installed service plus healthy local socket.
+    local all_match=1 installed mode
+    [ "$(stat -c '%u:%a' /opt/remnawave-maintenance 2>/dev/null || true)" = "0:700" ] || all_match=0
+    while read -r sha file; do
+        case "$file" in
+            ops-install.sh) continue ;;
+            remnawave-maintenance.service) installed="/etc/systemd/system/$file"; mode="0:644" ;;
+            *) installed="/opt/remnawave-maintenance/$file"; mode="0:600" ;;
+        esac
+        [ -f "$installed" ] && [ ! -L "$installed" ] &&
+            [ "$(stat -c '%u:%a' "$installed")" = "$mode" ] &&
+            printf '%s  %s\n' "$sha" "$installed" | sha256sum -c - >/dev/null 2>&1 || all_match=0
+    done < "$work/SHA256SUMS"
+    if [ "$all_match" = 1 ] && systemctl is-active --quiet remnawave-maintenance.service &&
+        curl -fsS --max-time 2 --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health >/dev/null; then
         return 0
     fi
-    mkdir -p "$RWX_PALETTE_ROOT" || return 1
-    work=$(mktemp -d "$RWX_PALETTE_ROOT/.palette.XXXXXXXX") || return 1
-    trap 'if [ -n "$cid" ]; then docker rm -v "$cid" >/dev/null 2>&1 || true; fi; rm -rf -- "$work"' EXIT
-    curl -fLsS ${CURL_IP_FLAGS:-} --retry 2 --connect-timeout 10 --max-time 120 \
-        "$RWX_PALETTE_ARCHIVE" -o "$work/ui.tar.gz" || return 1
-    printf '%s  %s\n' "$RWX_PALETTE_SHA256" "$work/ui.tar.gz" | sha256sum -c - >/dev/null || return 1
-    mkdir "$work/frontend" || return 1
-    curl -fLsS ${CURL_IP_FLAGS:-} --retry 2 --connect-timeout 10 --max-time 120 \
-        "$RWX_MENU_ARCHIVE" -o "$work/menu.tar.gz" || return 1
-    printf '%s  %s\n' "$RWX_MENU_SHA256" "$work/menu.tar.gz" | sha256sum -c - >/dev/null || return 1
-    # Copy the validator and static files from a never-started container.
-    cid=$(docker create "$RWX_PALETTE_BASE") || return 1
-    docker cp "$cid:/opt/app/frontend/." "$work/frontend/" || return 1
-    tar -xzf "$work/ui.tar.gz" --no-same-owner -C "$work/frontend" || return 1
-    tar -xzf "$work/menu.tar.gz" --no-same-owner -C "$work/frontend" || return 1
-    local asset
-    for asset in ${RWX_PALETTE_ENTRY} wasm_exec.js xray.schema.json xray.schema.cn.json singbox.schema.json mihomo.schema.json main.wasm; do
-        [ -s "$work/frontend/assets/$asset" ] || return 1
-    done
-    grep -Fq "assets/$RWX_PALETTE_ENTRY" "$work/frontend/index.html" || return 1
-    touch "$work/frontend/.rwx-palette-ready" || return 1
-    mv -T -- "$work/frontend" "$target"
+    while read -r sha file; do
+        [[ "$file" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+        curl -fLsS --retry 2 --connect-timeout 10 --max-time 120 \
+            "https://raw.githubusercontent.com/samur005/remnawave-reverse-proxy-X/$RWX_MAINTENANCE_COMMIT/src/modules/$file" -o "$work/$file" || return 1
+        printf '%s  %s\n' "$sha" "$work/$file" | sha256sum -c - >/dev/null || return 1
+    done < "$work/SHA256SUMS"
+    bash "$work/ops-install.sh" --install
 )
 
 prepare_remn_panel_assets() {
-    RWX_PALETTE_MOUNT=""
+    RWX_MAINTENANCE_MOUNT="" # exact full frontend is inside image
+    RWX_BACKEND_PULL_LINE=""
+    RWX_CACHE_MOUNT=""
+    RWX_CACHE_VOLUME=""
     [ "$REMN_EDITION" = "custom" ] || return 0
-    local target="$RWX_PALETTE_ROOT/$RWX_MENU_SHA256"
-    if ! { docker image inspect "$REMN_BACKEND_X" >/dev/null 2>&1 || docker pull "$REMN_BACKEND_X" >&2; } ||
-        ! rwx_stage_palette "$target"; then
-        printf '%s\n' "${LANG[PANEL_PALETTE_STAGE_FAILED]}" >&2
-        return 1
-    fi
-    REMN_BACKEND_IMAGE="$RWX_PALETTE_BASE"
-    RWX_PALETTE_MOUNT="      - $target:/opt/app/frontend:ro # rwx-subscription-palette"
+    rwx_load_verified_image "$REMN_BACKEND_X" "$RWX_BACKEND_ID" "$RWX_BACKEND_ARCHIVE" "$RWX_BACKEND_SHA" "$RWX_BACKEND_CONFIG" || return 1
+    rwx_install_verified_maintenance || return 1
+    REMN_BACKEND_IMAGE="$REMN_BACKEND_X"
+    RWX_BACKEND_PULL_LINE="pull_policy: never # rwx-pinned-release"
+    RWX_MAINTENANCE_MOUNT=$'      - /run/remnawave-maintenance:/run/remnawave-maintenance:ro # rwx-maintenance\n      - /var/lib/remnawave-maintenance/restore-seed:/run/remnawave-restore-seed:ro # rwx-maintenance'
+    RWX_CACHE_MOUNT="      - rwx-cache-data:/data"
+    RWX_CACHE_VOLUME=$'  rwx-cache-data:\n    name: remnawave-cache-data-rwx\n    driver: local\n    external: false'
+}
+
+prepare_remn_node_image() {
+    RWX_NODE_PULL_LINE=""
+    [ "$REMN_EDITION" = "custom" ] || return 0
+    rwx_load_verified_image "$REMN_NODE_X" "$RWX_NODE_ID" "$RWX_NODE_ARCHIVE" "$RWX_NODE_SHA" "$RWX_NODE_CONFIG" || return 1
+    REMN_NODE_IMAGE="$REMN_NODE_X"
+    RWX_NODE_PULL_LINE="pull_policy: never # rwx-pinned-release"
 }
 
 set_remn_edition_images() {
@@ -155,10 +224,25 @@ rewrite_compose_images() {
     local tmp backend_x="$REMN_BACKEND_X"
     tmp=$(mktemp) || return 1
     if [ "$REMN_EDITION" = "custom" ]; then
-        if grep -qE '^[[:space:]]+- /opt/remnawave-x-ui/[a-f0-9]{64}:/opt/app/frontend:ro # rwx-subscription-palette$' "$file"; then
-            backend_x="$RWX_PALETTE_BASE"
+        if grep -qE 'image:[[:space:]]*(ghcr.io/samur005/backend-x:|remnawave/backend:)' "$file"; then
+            # Existing cache/restore volumes need migration before enabling the
+            # new host operations. Never silently replace a volatile cache.
+            grep -Fq '/run/remnawave-maintenance:/run/remnawave-maintenance:ro' "$file" &&
+                grep -Fq '/run/remnawave-restore-seed:ro' "$file" &&
+                grep -qE '^[[:space:]]+- [^:]+:/data(:rw)?[[:space:]]*$' "$file" || {
+                echo "Existing panel needs the verified maintenance/cache migration before update." >&2
+                rm -f -- "$tmp"; return 1;
+            }
+            if grep -F '/opt/app/frontend' "$file" | grep -vE '^[[:space:]]+- /opt/remnawave-x-ui/[a-f0-9]{64}:/opt/app/frontend:ro # rwx-subscription-palette$' | grep -q .; then
+                echo 'Existing custom frontend mount needs manual review' >&2; rm -f -- "$tmp"; return 1
+            fi
+            prepare_remn_panel_assets || { rm -f -- "$tmp"; return 1; }
+        fi
+        if grep -qE 'image:[[:space:]]*(ghcr.io/samur005/node-x:|remnawave/node:)' "$file"; then
+            prepare_remn_node_image || { rm -f -- "$tmp"; return 1; }
         fi
         sed -E \
+            -e '\|^[[:space:]]+- /opt/remnawave-x-ui/[a-f0-9]{64}:/opt/app/frontend:ro # rwx-subscription-palette$|d' \
             -e 's|(image:[[:space:]]*)remnawave/backend:[^[:space:]]+|\1'"$backend_x"'|' \
             -e 's|(image:[[:space:]]*)ghcr.io/samur005/backend-x:[^[:space:]]+|\1'"$backend_x"'|' \
             -e 's|(image:[[:space:]]*)remnawave/node:[^[:space:]]+|\1'"$REMN_NODE_X"'|' \
@@ -176,6 +260,34 @@ rewrite_compose_images() {
             -e 's|(image:[[:space:]]*)ghcr.io/samur005/subscription-page-x:[^[:space:]]+|\1'"$REMN_SUB_OFFICIAL"'|' \
             -e 's|(image:[[:space:]]*)remnawave/subscription-page:[^[:space:]]+|\1'"$REMN_SUB_OFFICIAL"'|' \
             "$file" > "$tmp" || { rm -f -- "$tmp"; return 1; }
+    fi
+    if [ "$REMN_EDITION" = "custom" ]; then
+        local patched
+        patched=$(mktemp) || { rm -f -- "$tmp"; return 1; }
+        python3 - "$tmp" "$patched" <<'RWX_PULL_POLICY'
+import re,sys
+src,dst=sys.argv[1:]
+lines=open(src).read().splitlines(True)
+lines=[line for line in lines if not re.fullmatch(r'\s*pull_policy: never # rwx-pinned-release\s*',line)]
+for i,line in reversed(list(enumerate(lines))):
+    m=re.match(r'( +)image:\s*ghcr\.io/samur005/(?:backend-x|node-x):',line)
+    if not m: continue
+    indent=len(m.group(1))
+    start=i-1
+    while start>=0 and (not lines[start].strip() or len(lines[start])-len(lines[start].lstrip())>=indent): start-=1
+    end=i+1
+    while end<len(lines) and (not lines[end].strip() or len(lines[end])-len(lines[end].lstrip())>=indent): end+=1
+    if any(re.match(r' +'+'pull_policy:',x) for x in lines[start+1:end]):
+        raise SystemExit('Existing custom pull_policy must be reviewed before update')
+    lines.insert(i+1,m.group(1)+'pull_policy: never # rwx-pinned-release\n')
+open(dst,'w').writelines(lines)
+RWX_PULL_POLICY
+        if [ "$?" -ne 0 ]; then rm -f -- "$tmp" "$patched"; return 1; fi
+        mv -- "$patched" "$tmp" || { rm -f -- "$tmp" "$patched"; return 1; }
+    else
+        sed -i -e '/^[[:space:]]*pull_policy: never # rwx-pinned-release$/d' \
+            -e '\|^[[:space:]]*- /run/remnawave-maintenance:/run/remnawave-maintenance:ro # rwx-maintenance$|d' \
+            -e '\|^[[:space:]]*- /var/lib/remnawave-maintenance/restore-seed:/run/remnawave-restore-seed:ro # rwx-maintenance$|d' "$tmp" || { rm -f -- "$tmp"; return 1; }
     fi
     if cmp -s "$tmp" "$file"; then
         rm -f -- "$tmp"

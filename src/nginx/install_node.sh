@@ -3,7 +3,8 @@
 
 install_node_nginx() {
     command -v load_edition_module >/dev/null 2>&1 && load_edition_module
-    prompt_remn_edition
+    prompt_remn_edition || return 1
+    prepare_remn_node_image || return 1
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
@@ -84,7 +85,7 @@ installation_node() {
     sleep 1
 
     declare -A unique_domains
-    install_node_nginx
+    install_node_nginx || return 1
 
     declare -A domains_to_check
     domains_to_check["$SELFSTEAL_DOMAIN"]=1
@@ -103,6 +104,7 @@ installation_node() {
 
   remnanode:
     image: ${REMN_NODE_IMAGE}
+    ${RWX_NODE_PULL_LINE}
     container_name: remnanode
     hostname: remnanode
     <<: [*common, *logging]
