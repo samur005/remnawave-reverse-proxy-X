@@ -24,7 +24,11 @@ import ops_backup_checker
 
 SUPPORTED = {"nodeinstall.catalog", "nodeinstall.plan", "nodeinstall.apply", "nodeinstall.recover"}
 STATE_DIR = Path("/var/lib/remnawave-maintenance/node-install")
-IMAGE = "ghcr.io/samur005/node-x:latest"
+IMAGE = "ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
+IMAGE_ID = "sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
+IMAGE_CONFIG_ID = "sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
+IMAGE_ARCHIVE_SHA = "341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
+IMAGE_ARCHIVE_URL = "https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
 CADDY_IMAGE = "caddy:2.11.2"
 TTL = 300
 IDENT = b.IDENT
@@ -160,6 +164,8 @@ def remote_preflight(remote, snap, x):
 [ ! -e /opt/remnanode ] && [ ! -L /opt/remnanode ]
 [ ! -e /dev/shm/nginx.sock ]
 command -v ss >/dev/null
+[ "$(uname -m)" = x86_64 ]
+if command -v curl >/dev/null; then printf 'curl=yes\\n'; else printf 'curl=missing\\n'; fi
 set -- $SSH_CONNECTION
 [ "$#" = 4 ]
 printf 'source=%s\\nsshport=%s\\n' "$1" "$4"
@@ -200,8 +206,9 @@ fi
     result["sshport"]=b.portnum(int(result["sshport"]))
     require(result["sshport"] not in ports,"Порт SSH пересекается с портами ноды.")
     require(result.get("docker") in ("yes","missing") and result.get("firewall") in ("active","inactive","missing"),"Не удалось проверить Docker/UFW.")
-    need_packages=result["docker"]!="yes" or result["firewall"]=="missing"
-    require(not need_packages or (x["installPackages"] and result.get("distro") in ("ubuntu","debian")),"Docker/Compose/UFW отсутствует. Разрешите автоматическую установку пакетов на Ubuntu/Debian.")
+    require(result.get("curl") in ("yes","missing"),"Не удалось проверить curl.")
+    need_packages=result["docker"]!="yes" or result["firewall"]=="missing" or result["curl"]!="yes"
+    require(not need_packages or (x["installPackages"] and result.get("distro") in ("ubuntu","debian")),"Docker/Compose/UFW/curl отсутствует. Разрешите автоматическую установку пакетов на Ubuntu/Debian.")
     require(result["firewall"]=="active" or x["activateFirewall"],"Firewall выключен. Для чистого VPS разрешите его включение с сохранением SSH.")
     if result["firewall"]=="active":
         rules=shell(remote,"LC_ALL=C ufw status numbered\n")
@@ -214,7 +221,7 @@ def compose(snap, secret, ident):
     labels={"org.remnawave.node-install":ident}
     common={"restart":"always","network_mode":"host","labels":labels,
             "logging":{"driver":"json-file","options":{"max-size":"100m","max-file":"5"}}}
-    services={"remnanode":{**common,"image":IMAGE,"container_name":"remnanode","hostname":"remnanode","cap_add":["NET_ADMIN"],
+    services={"remnanode":{**common,"image":IMAGE,"pull_policy":"never","container_name":"remnanode","hostname":"remnanode","cap_add":["NET_ADMIN"],
                            "devices":["/dev/net/tun:/dev/net/tun"],"ulimits":{"nofile":{"soft":1048576,"hard":1048576}},
                            "environment":{"NODE_PORT":str(snap["managementPort"]),"SECRET_KEY":secret.replace('$','$$')},
                            "volumes":["/dev/shm:/dev/shm:rw","./logs:/var/log/remnanode"]}}
@@ -268,10 +275,33 @@ if ! docker compose version >/dev/null 2>&1 && ! command -v docker-compose >/dev
  if apt-cache show docker-compose-v2 >/dev/null 2>&1; then p="$p docker-compose-v2"; else p="$p docker-compose"; fi
 fi
 if ! command -v ufw >/dev/null; then p="$p ufw"; fi
+if ! command -v curl >/dev/null; then p="$p curl ca-certificates"; fi
 [ -z "$p" ] || apt-get -y --no-install-recommends install $p >/dev/null 2>&1
 command -v docker >/dev/null; docker info >/dev/null 2>&1
 command -v ufw >/dev/null
+command -v curl >/dev/null
 ''',timeout=600)
+
+
+def prepare_remote_image(remote):
+    script=f'''umask 077
+[ "$(uname -m)" = x86_64 ]
+image={IMAGE}
+id={IMAGE_ID}
+config={IMAGE_CONFIG_ID}
+found=$(docker image inspect --format '{{{{.Id}}}}' "$image" 2>/dev/null || true)
+if [ "$found" = "$id" ] || [ "$found" = "$config" ]; then exit 0; fi
+[ -z "$found" ] || exit 1
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+curl -fLsS --retry 3 --connect-timeout 20 --max-time 1800 --proto '=https' --proto-redir '=https' {IMAGE_ARCHIVE_URL} -o "$work/image.tar.gz"
+printf '%s  %s\n' {IMAGE_ARCHIVE_SHA} "$work/image.tar.gz" | sha256sum -c - >/dev/null
+gzip -t "$work/image.tar.gz"
+docker load -i "$work/image.tar.gz" >/dev/null
+found=$(docker image inspect --format '{{{{.Id}}}}' "$image")
+[ "$found" = "$id" ] || [ "$found" = "$config" ]
+'''
+    shell(remote,script,timeout=1860)
 
 
 def install_remote(remote,snap,r,x,ident,body):
@@ -307,11 +337,11 @@ chmod 755 www; chmod 644 www/index.html Caddyfile
         commands+="printf '%s\\n' \"$rules\" | grep -Eq "+shlex.quote(pattern)+"\n"
     commands+='''if docker compose version >/dev/null 2>&1; then
  docker compose -p remnanode config >/dev/null 2>&1
- docker compose -p remnanode pull >/dev/null 2>&1
+ if grep -q '"caddy":' docker-compose.yml; then docker compose -p remnanode pull caddy >/dev/null 2>&1; fi
  docker compose -p remnanode up -d >/dev/null 2>&1
 else
  docker-compose -p remnanode config >/dev/null 2>&1
- docker-compose -p remnanode pull >/dev/null 2>&1
+ if grep -q '"caddy":' docker-compose.yml; then docker-compose -p remnanode pull caddy >/dev/null 2>&1; fi
  docker-compose -p remnanode up -d >/dev/null 2>&1
 fi
 '''
@@ -471,6 +501,7 @@ def apply(panel,x,snap,pre,remote,path,data):
             if pre['firewall']!='active':
                 check+='LC_ALL=C ufw status | grep -q \'^Status: inactive\'\n[ -z "$(LC_ALL=C ufw show added | grep \'^ufw \' || true)" ]\ngrep -Eq \'^DEFAULT_INPUT_POLICY="(DROP|REJECT)"\' /etc/default/ufw\n'
             shell(remote,check)
+        stage('image'); prepare_remote_image(remote)
         stage('secret'); secret=panel.request('GET','keygen')['secretKey']
         require(isinstance(secret,str) and 1<=len(secret)<=24000 and re.fullmatch(r'[A-Za-z0-9+/=_\-]+',secret),"API не выдал допустимый секрет ноды.")
         body=compose(snap,secret,data['id']); del secret

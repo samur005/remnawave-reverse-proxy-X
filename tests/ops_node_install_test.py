@@ -90,11 +90,26 @@ class NodeInstallTests(unittest.TestCase):
         path=self.path/'op.json';n.save(path,data)
         with patch.object(n.ops_backup_checker,'dispatch',return_value={'status':'error'}):r=n.apply(self.p,self.x,snap,self.pre,self.remote,path,data)
         self.assertEqual(r['rollback'],'complete');self.assertEqual(self.remote.commands,[]);self.assertNotIn('remoteStarted',data)
+    def test_release_archive_preflight_is_fail_closed(self):
+        n.prepare_remote_image(self.remote)
+        cmd,timeout=self.remote.commands[-1]
+        self.assertIn(n.IMAGE,cmd); self.assertIn(n.IMAGE_ARCHIVE_URL,cmd)
+        self.assertIn(n.IMAGE_ARCHIVE_SHA,cmd)
+        self.assertIn(n.IMAGE_ID,cmd); self.assertIn(n.IMAGE_CONFIG_ID,cmd)
+        self.assertLess(cmd.index("sha256sum -c"),cmd.index("docker load"))
+        self.assertNotIn("mkdir /opt/remnanode",cmd);self.assertNotIn("ufw ",cmd)
+        self.assertGreaterEqual(timeout,1800)
+        snap=n.snapshot(self.p,self.x); ident='b'*32
+        body=n.compose(snap,'dummy-secret-not-real',ident)
+        self.assertEqual(json.loads(body)['services']['remnanode']['pull_policy'],'never')
+        n.install_remote(self.remote,snap,self.pre,self.x,ident,body)
+        self.assertNotIn('remnanode pull >/dev/null',self.remote.commands[-1][0])
+
     def test_preflight_has_no_remote_writes(self):
         remote=self.remote
         def run(script,timeout=25):
             CaptureRemote.run(remote,script,timeout)
-            return 'source=1.1.1.1\nsshport=22\ndistro=debian\ndocker=yes\nfirewall=inactive' if 'source=%s' in script else ''
+            return 'source=1.1.1.1\nsshport=22\ndistro=debian\ndocker=yes\ncurl=yes\nfirewall=inactive' if 'source=%s' in script else ''
         remote.run=run
         r=n.remote_preflight(remote,n.snapshot(self.p,self.x),self.x)
         self.assertFalse(r['packagesNeeded']); self.assertEqual(r['firewall'],'inactive')
