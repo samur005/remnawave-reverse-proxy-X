@@ -15,10 +15,17 @@ import uuid
 
 import ops_components
 import ops_backup_checker
+import ops_backup_restore
+import ops_restore_entry
 import ops_netbird
 import ops_bridge
+import ops_reverse_cascade
 import ops_ssh_enrollment
 import ops_node_install
+import ops_warp
+import ops_subscription_rules
+import ops_subscription_page
+import ops_telegram_backup
 
 MAX_REQUEST = 32 * 1024
 MAX_RESPONSE = 1024 * 1024
@@ -35,11 +42,12 @@ TASKS = {
     "certificate_monitor": (3600, "certificates.status"),
     "update_monitor": (21600, "updates.check"),
 }
-MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_bridge, ops_ssh_enrollment, ops_node_install)
+MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_bridge, ops_ssh_enrollment, ops_node_install, ops_warp, ops_subscription_rules, ops_subscription_page, ops_telegram_backup, ops_backup_restore, ops_restore_entry)
 DELEGATES = {action: module.dispatch for module in MODULES for action in module.SUPPORTED if action != "components.autoheal"}
+DELEGATES.update({action: ops_reverse_cascade.dispatch_registered for action in ops_reverse_cascade.SUPPORTED})
 CONTROL = {"capabilities", "automation.status", "automation.update", "job.status"}
 SUPPORTED = set(DELEGATES) | CONTROL
-MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover"}
+MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | {"tunnels.cascade.apply", "tunnels.cascade.recover"}
 ASYNC = set(DELEGATES)
 TASK_RESULT_KEYS = {"status", "installed", "healthy", "checkedAt", "total", "available", "unavailable", "unknown", "updateAvailable", "installedVersion", "remoteVersion", "internetReachability", "pgRestoreList"}
 def iso(ts=None):
@@ -123,7 +131,35 @@ class Ops:
         if action in MUTATE and confirm is not True:
             return fail("Confirmation required")
         if action == "capabilities":
-            return ok({"supportedActions": sorted(SUPPORTED)})
+            actions=set(SUPPORTED)
+            if ops_restore_entry.SUPPORTED:
+                if ops_restore_entry.availability(self.state_dir).get("applyEnabled") is not True:
+                    actions.discard("backup.restore.apply")
+            return ok({"supportedActions": sorted(actions)})
+        if action == "backup.restore.status":
+            if set(payload) not in (set(),{"restorePlanId"}) or ("restorePlanId" in payload and (not isinstance(payload["restorePlanId"],str) or not re.fullmatch(r"[a-f0-9]{16}",payload["restorePlanId"]))):
+                return fail("Invalid restore status request")
+            # Must remain readable while a long restore job owns the single
+            # worker or while crash recovery is running after restart.
+            plan_id=payload.get("restorePlanId")
+            result=ops_restore_entry.status(self.state_dir,plan_id=plan_id)
+            if plan_id:
+                # The durable pointer does not exist until the worker starts
+                # consuming its ticket. A queued accepted operation must not
+                # look unsubmitted to the reconnecting browser.
+                with self.lock:
+                    matches=[dict(j) for j in self.jobs.values() if j.get("restorePlanId")==plan_id and j.get("restoreAction")=="backup.restore.apply"]
+                job=max(matches,key=lambda j:j["createdAt"]) if matches else None
+                if job:
+                    result.update(jobState=job["state"],jobId=job["id"])
+                    if result.get("lastRestorePhase") in ("plan_not_submitted","plan_expired_no_operation","submission_unknown"):
+                        if job["state"] in ("queued","running"):
+                            result.update(lastRestorePhase="queued" if job["state"]=="queued" else "starting",applyEnabled=False,activeOperation=True)
+                        elif job["state"]=="failed" or (job["state"]=="succeeded" and isinstance(job.get("result"),dict) and job["result"].get("status")=="error"):
+                            result.update(lastRestorePhase="request_refused",applyEnabled=False,activeOperation=False)
+            return ok(result)
+        if action not in {"job.status","backup.restore.recover"} and ops_restore_entry.maintenance_blocked(self.state_dir):
+            return fail("Unfinished restore blocks maintenance")
         if action == "automation.status":
             with self.lock:
                 return ok({"tasks":[dict(t) for t in self.tasks.values()]})
@@ -151,6 +187,12 @@ class Ops:
             with self.lock:
                 job = self.jobs.get(ident)
                 return ok(dict(job)) if job else fail("Unknown job")
+        if action in ops_restore_entry.WRITES:
+            required={"backupId","sha256","restorePlanId"} if action=="backup.restore.apply" else {"restorePlanId"}
+            if set(payload)!=required or not isinstance(payload.get("restorePlanId"),str) or not re.fullmatch(r"[a-f0-9]{16}",payload["restorePlanId"]):
+                return fail("Invalid restore mutation payload")
+            if action=="backup.restore.apply" and (not isinstance(payload.get("backupId"),str) or not BACKUP_ID.fullmatch(payload["backupId"]) or not isinstance(payload.get("sha256"),str) or not re.fullmatch(r"[a-f0-9]{64}",payload["sha256"])):
+                return fail("Invalid restore archive binding")
         if action in ops_ssh_enrollment.SUPPORTED:
             try: payload=ops_ssh_enrollment.parse_payload(action,payload)
             except (TypeError,ValueError): return fail("Invalid SSH enrollment payload")
@@ -162,6 +204,8 @@ class Ops:
                 return fail("Maintenance queue is full")
             ident = uuid.uuid4().hex
             self.jobs[ident] = {"id":ident,"state":"queued","createdAt":iso()}
+            if action in ops_restore_entry.WRITES:
+                self.jobs[ident].update(restorePlanId=payload["restorePlanId"],restoreAction=action)
             self.pending.put_nowait((ident,action,payload,None))
             return ok({"jobId":ident})
     def _prune_jobs(self):
@@ -169,6 +213,7 @@ class Ops:
         for job in sorted(finished,key=lambda j:j["createdAt"])[:-64]:
             self.jobs.pop(job["id"],None)
     def schedule(self):
+        if ops_restore_entry.maintenance_blocked(self.state_dir):return
         now = time.monotonic()
         with self.lock:
             for name, (interval, action) in TASKS.items():
@@ -176,6 +221,9 @@ class Ops:
                     self.next_runs[name] = now + interval
                     self.active_tasks.add(name)
                     self.pending.put_nowait((None,action,{},name))
+            if "telegram_backup" not in self.active_tasks and not self.pending.full() and ops_telegram_backup.due():
+                self.active_tasks.add("telegram_backup")
+                self.pending.put_nowait((None,"telegram.send",{},"telegram_backup"))
     def _scheduled(self, task, action):
         result = DELEGATES[action](action,{})
         if task == "backup_daily" and isinstance(result,dict) and result.get("status") == "ok" and result.get("pgRestoreList") is True:
@@ -198,12 +246,17 @@ class Ops:
     def work_one(self, block=True):
         ident,action,payload,task = self.pending.get(block=block,timeout=1 if block else None)
         try:
+            if task=="telegram_backup":
+                with ops_restore_entry.non_restore_guard(self.state_dir):
+                    ops_telegram_backup.scheduled()
+                return
             if task:
                 with self.lock:
                     enabled = self.tasks[task]["enabled"]
                 if enabled:
                     try:
-                        summary = self._scheduled(task,action)
+                        with ops_restore_entry.non_restore_guard(self.state_dir):
+                            summary = self._scheduled(task,action)
                     except Exception:
                         summary = {"status":"error","message":"Maintenance check failed"}
                     with self.lock:
@@ -214,7 +267,17 @@ class Ops:
             with self.lock:
                 self.jobs[ident]["state"]="running"
             try:
-                result=DELEGATES[action](action,payload)
+                # Acquire the same process-safe restore guard for every
+                # delegate, including previously queued jobs. Restore actions
+                # already take the lock exclusively; their status remains
+                # readable during a restore and after a daemon restart.
+                if action=="backup.restore.status":
+                    result=ops_restore_entry.status(self.state_dir,plan_id=payload.get("restorePlanId"))
+                elif action in ops_restore_entry.SUPPORTED:
+                    result=ops_restore_entry.execute(action,payload,self.state_dir)
+                else:
+                    with ops_restore_entry.non_restore_guard(self.state_dir):
+                        result=DELEGATES[action](action,payload)
                 if len(json.dumps(result).encode())>MAX_RESPONSE//2:
                     raise ValueError("Result too large")
                 update={"state":"succeeded","result":result}
@@ -227,10 +290,16 @@ class Ops:
         finally:
             if action=="ssh.enrollment.apply":
                 payload.pop("credential",None)
+            if action=="telegram.configure": payload.pop("token",None)
+            if action=="telegram.proxy.save": payload.pop("password",None)
             with self.lock:
                 if task:
                     self.active_tasks.discard(task)
             self.pending.task_done()
+    def recover_restore_at_start(self):
+        # Durable journal survives the daemon/app restarts. Submit/status
+        # and worker guards stay active while recovery owns the host lock.
+        ops_restore_entry.auto_recover(self.state_dir)
     def serve_worker(self):
         while True:
             try: self.work_one()
@@ -328,6 +397,7 @@ def main():
     ops=Ops()
     with LocalServer(SOCKET,ops) as server:
         SOCKET.chmod(0o600)
+        threading.Thread(target=ops.recover_restore_at_start,daemon=True).start()
         threading.Thread(target=ops.serve_worker,daemon=True).start()
         threading.Thread(target=ops.serve_scheduler,daemon=True).start()
         try: server.serve_forever()

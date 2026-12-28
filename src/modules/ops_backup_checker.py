@@ -249,7 +249,7 @@ def _dump_database(dump: Path) -> None:
             subprocess.run(
                 _compose_db() + [
                     "sh", "-c",
-                    'exec pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Fc --no-owner --no-privileges',
+                    'exec pg_dump -U "${POSTGRES_USER:-postgres}" -d "${POSTGRES_DB:-postgres}" -Fc',
                 ],
                 stdout=target, stderr=subprocess.DEVNULL, check=True, timeout=DUMP_TIMEOUT,
             )

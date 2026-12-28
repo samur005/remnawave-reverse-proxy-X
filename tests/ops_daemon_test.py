@@ -27,6 +27,32 @@ class TestDaemon(unittest.TestCase):
         self.assertNotIn("components.autoheal",self.ops.submit("capabilities",{})["result"]["supportedActions"])
         self.assertFalse(self.ops.submit("shell.exec",{})["ok"])
         self.assertFalse(self.ops.submit([], {})["ok"])
+    def test_reverse_cascade_release_gate_fails_closed(self):
+        import ops_reverse_cascade as c
+        self.assertEqual(c.SUPPORTED, frozenset())
+        supported=self.ops.submit("capabilities",{})["result"]["supportedActions"]
+        for action in c.ACTIONS:
+            self.assertNotIn(action, supported)
+            self.assertFalse(self.ops.submit(action, {}, True)["ok"])
+            with self.assertRaises(ValueError):
+                c.dispatch_registered(action,{})
+        self.assertTrue(self.ops.pending.empty())
+        self.assertTrue({"tunnels.cascade.apply","tunnels.cascade.recover"} <= d.MUTATE)
+    def test_future_registration_only_in_mock_process(self):
+        import ops_reverse_cascade as c
+        action="tunnels.cascade.apply"
+        payload={"planId":"a"*32}
+        with patch.object(c,"SUPPORTED",frozenset({action})), \
+             patch.object(c,"dispatch",return_value={"status":"ok"}) as fake, \
+             patch.object(d,"SUPPORTED",d.SUPPORTED|{action}), \
+             patch.dict(d.DELEGATES,{action:c.dispatch_registered}):
+            self.assertFalse(self.ops.submit(action,payload)["ok"])
+            fake.assert_not_called()
+            job=self.ops.submit(action,payload,True)["result"]["jobId"]
+            self.ops.work_one(False)
+            self.assertEqual(self.ops.submit("job.status",{"id":job})["result"]["result"],{"status":"ok"})
+            fake.assert_called_once_with(action,payload,experimental=True)
+        self.assertFalse(self.ops.submit(action,payload,True)["ok"])
     def test_confirm_required_and_persist(self):
         self.assertFalse(self.ops.submit("backup.create",{})["ok"])
         self.assertFalse(self.ops.submit("bridge.apply",{"planId":"0"*32})["ok"])

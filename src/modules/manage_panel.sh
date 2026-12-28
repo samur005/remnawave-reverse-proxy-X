@@ -657,7 +657,7 @@ upgrade_panel_to_v3() {
         fi
     done
 
-    if ! docker compose exec -T remnawave-db pg_dump -U "$pg_user" -d "$pg_db" -Fc --no-owner --no-privileges > "$backup_dir/remnawave-db.dump" 2> "$backup_dir/pg_dump.log"; then
+    if ! docker compose exec -T remnawave-db pg_dump -U "$pg_user" -d "$pg_db" -Fc > "$backup_dir/remnawave-db.dump" 2> "$backup_dir/pg_dump.log"; then
         echo -e "${COLOR_RED}${LANG[UPGRADE_BACKUP_FAILED]}${COLOR_RESET}"
         cat "$backup_dir/pg_dump.log"
         return 1
@@ -796,7 +796,7 @@ rollback_panel_from_v3() {
         tail -n 20 "$backup_dir/rollback-schema.log"
         return 1
     fi
-    if ! docker compose exec -T remnawave-db pg_restore -U "$pg_user" -d "$pg_db" --no-owner --no-privileges --exit-on-error < "$backup_dir/remnawave-db.dump" > "$backup_dir/pg_restore.log" 2>&1; then
+    if ! docker compose exec -T remnawave-db pg_restore -U "$pg_user" -d "$pg_db" --exit-on-error < "$backup_dir/remnawave-db.dump" > "$backup_dir/pg_restore.log" 2>&1; then
         printf "${COLOR_RED}${LANG[ROLLBACK_FAILED]}${COLOR_RESET}\n" "$backup_dir"
         tail -n 20 "$backup_dir/pg_restore.log"
         return 1
