@@ -1,4 +1,4 @@
-name: Verify the exact Remnawave X V62 installer release assets (backup diagnostics)
+name: Verify the exact Remnawave X V62 installer release assets (backup diagnostics) detail
 on:
   push:
     branches: [release/v62-installer]

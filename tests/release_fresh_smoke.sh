@@ -138,6 +138,16 @@ try:
     print('Direct backup diagnostic:',result.get('status'),result.get('pgRestoreList'))
 except Exception as error:
     print('Direct backup diagnostic error:',type(error).__name__,str(error))
+    if error.__context__ is not None:
+        print('Fixture exception cause:',type(error.__context__).__name__,str(error.__context__))
+    from pathlib import Path
+    import os,stat
+    for name in ('.env','docker-compose.yml','docker-compose.override.yml','docker-compose.override.yaml','nginx.conf','Caddyfile'):
+        path=Path('/opt/remnawave')/name
+        if path.exists() or path.is_symlink():
+            st=path.lstat()
+            print('Fixture file metadata:',name,st.st_uid,oct(st.st_mode),st.st_size,st.st_nlink)
+
 PY_DIAG
     exit 1
   fi
