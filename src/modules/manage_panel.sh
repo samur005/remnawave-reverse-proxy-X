@@ -463,10 +463,29 @@ update_panel_node() {
 
         # The pull rc is kept: a registry outage leaves the images as they
         # were, which must not read as "no updates available".
-        local pull_rc_file pull_rc
+        local pull_rc_file pull_rc pull_service_text
+        local -a pull_services=()
+        if [ "$REMN_EDITION" = "custom" ]; then
+            # Verified archive-pinned images are local. Never let a Compose
+            # version or registry outage override the explicit no-pull policy.
+            if ! pull_service_text=$(docker compose config --format json |
+                    jq -er '.services | to_entries | map(select(.value.pull_policy != "never") | .key) | join("\n")'); then
+                restore_update_compose "$dir" "$backup_dir" || echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_RESTORE_FAILED]}${COLOR_RESET}"
+                echo -e "${COLOR_RED}${LANG[UPDATE_CONFIG_FAILED]}${COLOR_RESET}"
+                continue
+            fi
+            if [ -n "$pull_service_text" ]; then mapfile -t pull_services <<<"$pull_service_text"; fi
+        fi
         tmpfile=$(mktemp)
         pull_rc_file=$(mktemp)
-        ( if docker compose pull > "$tmpfile" 2>&1; then echo 0; else echo $?; fi > "$pull_rc_file" ) &
+        (
+            if [ "$REMN_EDITION" = "custom" ]; then
+                if [ "${#pull_services[@]}" -eq 0 ]; then
+                    : > "$tmpfile"
+                    echo 0
+                elif docker compose pull "${pull_services[@]}" > "$tmpfile" 2>&1; then echo 0; else echo $?; fi
+            elif docker compose pull > "$tmpfile" 2>&1; then echo 0; else echo $?; fi
+        ) > "$pull_rc_file" &
         spinner $! "${LANG[WAITING]}"
         pull_output=$(cat "$tmpfile")
         pull_rc=$(cat "$pull_rc_file" 2>/dev/null)

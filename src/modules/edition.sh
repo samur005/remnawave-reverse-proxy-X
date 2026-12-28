@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-rc4"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-rc5"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,15 +16,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:059bd60a969211729c0421fb422f8011c83c2a69fe9aa166badb1f8556ba15b8"
-RWX_BACKEND_CONFIG="sha256:5a2ed311c367b1c7e519166f9f71d630e60e0fcd172089103bb4bdb995732e4b"
-RWX_BACKEND_SHA="6b6f40b9f1656d7cf1628b457ac2a1f8c824bdbee5041faaba351858d505bfad"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-rc4/image-3.4.11-x.37-v62-rc4-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014"
+RWX_BACKEND_CONFIG="sha256:5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62"
+RWX_BACKEND_SHA="31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-rc5/image-3.4.11-x.37-v62-rc5-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="6f4bc0fbbdd6931421758130357762929f8d866d"
+RWX_MAINTENANCE_COMMIT="8ed101d9dc7abd502747ded63259cc443b48c1e3"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -62,7 +62,7 @@ ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
 3645ed631264c87c0625b1aa26e8b5cda307183d3d772560901bc91261122687  ops_bridge.py
 fa1001a2b28f2d4a1cd593621ca2f0239b5bf655bac400707519fd31155e6172  ops_reverse_cascade.py
 02027ce43e0a895d1bbeb3a51c4f817dea8c0b1936c1df334fc5cab30e8cfca7  ops_ssh_enrollment.py
-2a63c499de0ae517f73401d0f7f85ff34ea13fe07c2e5476b67e82b5223b7f70  ops_node_install.py
+b92229e844c6fb70a32bdb29542bd873bf5eb2ca2aef36c5da3becf2d33b5a32  ops_node_install.py
 6ce2e5aebd459f11ea65af92c2feea5bf08a4c1721991a21e51a83c8862becd9  ops_warp.py
 236f1438d61a0f906ea44e00b89876d5455bf439423d0ed13d8bb266519f1c33  ops_warp_remote.py
 5c2d212066b611fb430b1a4641e593b03d2443d451e48e2244ab9d6992d86e6a  ops_subscription_rules.py

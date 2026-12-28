@@ -92,7 +92,14 @@ volumes:
 ${RWX_CACHE_VOLUME}
 EOT
 docker compose config -q
-docker compose pull remnawave-db remnawave-redis
+# Same selector as the existing installer update path: local pinned backend
+# is never pulled from the unavailable GHCR package.
+pull_service_text=$(docker compose config --format json | jq -er '.services | to_entries | map(select(.value.pull_policy != "never") | .key) | join("\n")')
+! grep -Fxq remnawave <<<"$pull_service_text"
+grep -Fxq remnawave-db <<<"$pull_service_text"
+grep -Fxq remnawave-redis <<<"$pull_service_text"
+mapfile -t pull_services <<<"$pull_service_text"
+docker compose pull "${pull_services[@]}"
 docker compose up -d
 for i in {1..120}; do
     if curl -fsS --max-time 3 http://127.0.0.1:3001/health >/dev/null &&
@@ -103,7 +110,11 @@ curl -fsS http://127.0.0.1:3001/health | jq -e '.status == "ok"'
 curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' http://127.0.0.1:3000/api/auth/status | jq -e '.response != null'
 curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' http://127.0.0.1:3000/ -o /tmp/rwx-frontend-smoke.html
 grep -q '<html' /tmp/rwx-frontend-smoke.html
-docker compose exec -T remnawave-db psql -U fixture_admin -d postgres -Atc 'select count(*) from _prisma_migrations where finished_at is not null and rolled_back_at is null' | grep -Fx 170
+docker compose exec -T remnawave-db psql -U fixture_admin -d postgres -Atc 'select count(*) from _prisma_migrations where finished_at is not null and rolled_back_at is null' | grep -Fx 171
+for platform in android windows; do
+    docker compose exec -T remnawave-db psql -U fixture_admin -d postgres -Atc "SELECT count(*) FROM subscription_page_config c, LATERAL jsonb_array_elements(c.config #> '{platforms,$platform,apps}') app WHERE c.uuid='00000000-0000-0000-0000-000000000000' AND app->>'name'='AntiBS2client'" | grep -Fx 1
+done
+
 docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
 # Verify the actual named /data volume, not merely its declaration.
 docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 SET rwx-fixture-persisted release-only | grep -Fx OK
