@@ -9,7 +9,8 @@ install_panel_node_nginx() {
 
     load_selfsteal_templates_module
 
-    mkdir -p /opt/remnawave && cd /opt/remnawave
+    rwx_prepare_install_directory /opt/remnawave || return 1
+    cd /opt/remnawave || return 1
 
     reading "${LANG[ENTER_PANEL_DOMAIN]}" PANEL_DOMAIN
     check_domain "$PANEL_DOMAIN" true true
@@ -80,6 +81,7 @@ install_panel_node_nginx() {
         tinyauth_setup "$PANEL_BASE_DOMAIN" "$PANEL_DOMAIN" "$SUB_DOMAIN" "$SELFSTEAL_DOMAIN"
     fi
 
+    rwx_prepare_generated_config .env || return 1
     cat > .env <<EOL
 ### APP ###
 APP_PORT=3000
@@ -176,6 +178,7 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_DB=postgres
 EOL
 
+    rwx_prepare_generated_config docker-compose.yml || return 1
     cat > docker-compose.yml <<EOL
 x-common: &common
   ulimits:
@@ -379,6 +382,7 @@ volumes:
 ${RWX_CACHE_VOLUME}
 EOL
 
+    rwx_prepare_generated_config /opt/remnawave/nginx.conf || return 1
     cat > /opt/remnawave/nginx.conf <<EOL
 server_names_hash_bucket_size 64;
 

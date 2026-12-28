@@ -8,7 +8,8 @@ install_node_nginx() {
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
-    mkdir -p /opt/remnanode && cd /opt/remnanode
+    rwx_prepare_install_directory /opt/remnanode || return 1
+    cd /opt/remnanode || return 1
 
     reading "${LANG[SELFSTEAL]}" SELFSTEAL_DOMAIN
 
@@ -50,6 +51,7 @@ SELFSTEAL_BASE_DOMAIN=$(extract_domain "$SELFSTEAL_DOMAIN")
 
 unique_domains["$SELFSTEAL_BASE_DOMAIN"]=1
 
+rwx_prepare_generated_config docker-compose.yml || return 1
 cat > docker-compose.yml <<EOL
 x-common: &common
   ulimits:
@@ -122,6 +124,7 @@ installation_node() {
       - /etc/letsencrypt:/etc/letsencrypt:ro
 EOL
 
+rwx_prepare_generated_config /opt/remnanode/nginx.conf || return 1
 cat > /opt/remnanode/nginx.conf <<EOL
 server_names_hash_bucket_size 64;
 

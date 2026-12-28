@@ -8,7 +8,8 @@ install_node_caddy() {
     # Load selfsteal templates module
     load_selfsteal_templates_module
 
-    mkdir -p /opt/remnanode && cd /opt/remnanode
+    rwx_prepare_install_directory /opt/remnanode || return 1
+    cd /opt/remnanode || return 1
 
     reading "${LANG[SELFSTEAL]}" SELFSTEAL_DOMAIN
 
@@ -46,6 +47,7 @@ install_node_caddy() {
     echo -e "${COLOR_YELLOW}${LANG[CERT_CONFIRM]}${COLOR_RESET}"
     read_yn confirm || { echo -e "${COLOR_RED}${LANG[ABORT_MESSAGE]}${COLOR_RESET}"; exit 1; }
 
+    rwx_prepare_generated_config docker-compose.yml || return 1
     cat > docker-compose.yml <<EOL
 x-common: &common
   ulimits:
@@ -110,6 +112,7 @@ volumes:
     external: false
 EOL
 
+    rwx_prepare_generated_config /opt/remnanode/Caddyfile || return 1
     cat > /opt/remnanode/Caddyfile <<EOL
 {
     admin off

@@ -5,7 +5,8 @@ install_panel_caddy() {
     load_edition_module || return 1
     prompt_remn_edition || return 1
     prepare_remn_panel_assets || return 1
-    mkdir -p /opt/remnawave && cd /opt/remnawave
+    rwx_prepare_install_directory /opt/remnawave || return 1
+    cd /opt/remnawave || return 1
 
     reading "${LANG[ENTER_PANEL_DOMAIN]}" PANEL_DOMAIN
     check_domain "$PANEL_DOMAIN" true true
@@ -72,6 +73,7 @@ install_panel_caddy() {
             "$AUTHP_ADMIN_USER" "$AUTHP_ADMIN_EMAIL" "$AUTHP_ADMIN_SECRET")
     fi
 
+    rwx_prepare_generated_config .env || return 1
     cat > .env <<EOL
 ### APP ###
 APP_PORT=3000
@@ -168,6 +170,7 @@ POSTGRES_PASSWORD=postgres
 POSTGRES_DB=postgres
 EOL
 
+    rwx_prepare_generated_config docker-compose.yml || return 1
     cat > docker-compose.yml <<EOL
 x-common: &common
   ulimits:
@@ -332,6 +335,7 @@ EOL
         # Security block embedded verbatim from the official example
         # (remnawave/caddy-with-auth: minimal-security-setup-with-mfa-
         # with-api-without-auth); only the env var names are adapted.
+        rwx_prepare_generated_config /opt/remnawave/Caddyfile || return 1
         cat > /opt/remnawave/Caddyfile <<EOL
 {
     admin off
@@ -424,6 +428,7 @@ https://{\$PANEL_DOMAIN} {
 }
 EOL
     else
+    rwx_prepare_generated_config /opt/remnawave/Caddyfile || return 1
     cat > /opt/remnawave/Caddyfile <<EOL
 {
     admin off

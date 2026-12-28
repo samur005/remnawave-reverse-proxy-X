@@ -112,6 +112,26 @@ RWX_MANIFEST
     bash "$work/ops-install.sh" --install
 )
 
+# Secure generated files explicitly: backup guard refuses writable config
+# and secrets must not depend on host shell umask. Official edition unchanged.
+rwx_prepare_install_directory() {
+    local dir="$1"
+    if [ "$REMN_EDITION" = "custom" ]; then
+        [ ! -L "$dir" ] || return 1
+        install -d -m 700 -- "$dir" || return 1
+        [ "$(stat -c '%u:%a' -- "$dir")" = "$(id -u):700" ] || return 1
+    else
+        mkdir -p -- "$dir" || return 1
+    fi
+}
+rwx_prepare_generated_config() {
+    local file="$1"
+    [ "$REMN_EDITION" = "custom" ] || return 0
+    [ ! -L "$file" ] && [ ! -d "$file" ] || return 1
+    install -m 600 -- /dev/null "$file" || return 1
+    [ "$(stat -c '%u:%a' -- "$file")" = "$(id -u):600" ]
+}
+
 prepare_remn_panel_assets() {
     RWX_MAINTENANCE_MOUNT="" # exact full frontend is inside image
     RWX_BACKEND_PULL_LINE=""

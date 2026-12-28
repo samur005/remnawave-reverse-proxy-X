@@ -1,4 +1,4 @@
-name: Verify the exact Remnawave X V62 installer release assets (backup diagnostics) detail
+name: Verify the exact Remnawave X V62 installer release assets (backup diagnostics) detail (secure file modes)
 on:
   push:
     branches: [release/v62-installer]

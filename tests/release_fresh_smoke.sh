@@ -20,6 +20,7 @@ prepare_remn_node_image
 pgpass=$(openssl rand -hex 20)
 secret=$(openssl rand -hex 32)
 metrics=$(openssl rand -hex 16)
+rwx_prepare_generated_config .env
 cat > .env <<EOT
 POSTGRES_USER=fixture_admin
 POSTGRES_PASSWORD=$pgpass
@@ -43,6 +44,7 @@ WEBHOOK_ENABLED=false
 DISABLE_FRONTEND=false
 TZ=UTC
 EOT
+rwx_prepare_generated_config docker-compose.yml
 cat > docker-compose.yml <<EOT
 services:
   remnawave-db:
