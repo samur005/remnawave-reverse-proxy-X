@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="8ed101d9dc7abd502747ded63259cc443b48c1e3"
+RWX_MAINTENANCE_COMMIT="@RC6_UNPUBLISHED_SOURCE_COMMIT@"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -54,8 +54,8 @@ rwx_install_verified_maintenance() (
     work=$(mktemp -d) || return 1
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
-d93ef6da0090205c53a623b6e36cb386f1feba096678b7aed09b653f60e9dca3  ops-install.sh
-6cdd061ca4f83734c97ad9708a86f98861d2b8b7b8744cf6f434c2f63fe2a398  ops_daemon.py
+976ded9353940609ba8ebde97d2aea0efe27be4f9e199d2446484c7844546df7  ops-install.sh
+a55c906dab93f359ba8803dcccb363e12db1cdab4b0577c1c1a27af2192c0ca3  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
@@ -84,6 +84,9 @@ cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_ca
 7cefb47944fdec7067b50d897b41fdfd666db4c0d8bbf942741d01dcadf36c2b  ops_restore_seed_guard.py
 131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029  ops_orion_index.html
 ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
+7a6384925f8578f8272af62f28286c77270dc489582951b3b68be78f87080ff7  ops_direct_cascade.py
+711c9caed3ccb08b24ebeea2506fe9a3cf98816376274590d22c3be280434822  ops_netbird_setup.py
+c505d0bc1ecc1bdc5779092ad65edc849a12603ab99fddb2696403461037eb6e  ops_certificates.py
 RWX_MANIFEST
     # Reinstall preflight and actual installation can invoke this twice.
     # Reuse only a byte-exact installed service plus healthy local socket.

@@ -14,12 +14,15 @@ import time
 import uuid
 
 import ops_components
+import ops_certificates
 import ops_backup_checker
 import ops_backup_restore
 import ops_restore_entry
 import ops_netbird
+import ops_netbird_setup
 import ops_bridge
 import ops_reverse_cascade
+import ops_direct_cascade
 import ops_ssh_enrollment
 import ops_node_install
 import ops_warp
@@ -42,12 +45,14 @@ TASKS = {
     "certificate_monitor": (3600, "certificates.status"),
     "update_monitor": (21600, "updates.check"),
 }
-MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_bridge, ops_ssh_enrollment, ops_node_install, ops_warp, ops_subscription_rules, ops_subscription_page, ops_telegram_backup, ops_backup_restore, ops_restore_entry)
+MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_netbird_setup, ops_bridge, ops_ssh_enrollment, ops_node_install, ops_warp, ops_subscription_rules, ops_subscription_page, ops_telegram_backup, ops_backup_restore, ops_restore_entry)
 DELEGATES = {action: module.dispatch for module in MODULES for action in module.SUPPORTED if action != "components.autoheal"}
 DELEGATES.update({action: ops_reverse_cascade.dispatch_registered for action in ops_reverse_cascade.SUPPORTED})
+DELEGATES.update({action: ops_direct_cascade.dispatch_registered for action in ops_direct_cascade.SUPPORTED})
+DELEGATES.update({action: ops_certificates.dispatch_registered for action in ops_certificates.SUPPORTED})
 CONTROL = {"capabilities", "automation.status", "automation.update", "job.status"}
 SUPPORTED = set(DELEGATES) | CONTROL
-MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | {"tunnels.cascade.apply", "tunnels.cascade.recover"}
+MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_netbird_setup.MUTATING | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | {"tunnels.cascade.apply", "tunnels.cascade.recover", "tunnels.direct.apply", "tunnels.direct.recover", "certificates.apply", "certificates.recover"}
 ASYNC = set(DELEGATES)
 TASK_RESULT_KEYS = {"status", "installed", "healthy", "checkedAt", "total", "available", "unavailable", "unknown", "updateAvailable", "installedVersion", "remoteVersion", "internetReachability", "pgRestoreList"}
 def iso(ts=None):
@@ -198,6 +203,11 @@ class Ops:
             except (TypeError,ValueError): return fail("Invalid SSH enrollment payload")
             if action=="ssh.enrollment.apply":
                 payload["_receivedAt"]=time.monotonic()
+        if action=="netbird.setup.apply":
+            try:
+                _ident,_keys=ops_netbird_setup.parse_apply(payload)
+                _keys.clear()
+            except (TypeError,ValueError): return fail("Invalid NetBird setup payload")
         with self.lock:
             self._prune_jobs()
             if len(self.jobs)>=128 or self.pending.full():
@@ -290,6 +300,7 @@ class Ops:
         finally:
             if action=="ssh.enrollment.apply":
                 payload.pop("credential",None)
+            if action=="netbird.setup.apply": payload.pop("setupKeys",None)
             if action=="telegram.configure": payload.pop("token",None)
             if action=="telegram.proxy.save": payload.pop("password",None)
             with self.lock:
