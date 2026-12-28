@@ -1,0 +1,29 @@
+name: Verify RC6 maintenance modules against stable RC5 installer base
+on:
+  push:
+    branches: [release/v63-candidate-rc6]
+    paths: ['.github/workflows/test-v63-installer.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-candidate-rc6'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0,'src/modules')
+          import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c
+          assert n.INSTALL_RELEASE_VERIFIED and not n.REMOTE_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          assert not d.SUPPORTED and not c.SUPPORTED
+          PY
+          # Only runner-local pin is substituted; branch installer remains intentionally unusable.
+          sed -i 's/@RC6_UNPUBLISHED_SOURCE_COMMIT@/d1d5cd5769e62c903bd0512138fb45755d7e1f1f/' src/modules/edition.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
