@@ -154,7 +154,16 @@ jobs:
           issue={'kind':'issue','domain':name,'source':'standalone','wildcard':False}
           old=issued(issue)
           actual=host.config(name).read_text()
-          port=re.search(r'(?m)^\s*http01_port\s*=\s*(\d+)\s*({'kind':'renew','name':name,'force':False},changed=False)
+          port=re.search(r'(?m)^[ \t]*http01_port[ \t]*=[ \t]*(\d+)[ \t]*$',actual)
+          assert port and port.group(1)=='80', 'Certbot did not persist the expected standard port'
+          print('ACTUAL_CERTBOT_RENEWAL_HTTP01_PORT='+port.group(1),flush=True)
+          original=actual.encode()
+          c.atomic_bytes(host.config(name),re.sub(r'(?m)^([ \t]*http01_port[ \t]*=[ \t]*)80[ \t]*$',r'\g<1>5002',actual).encode())
+          assert dispatch('certificates.plan',{'kind':'renew','name':name,'force':True})['status']=='error'
+          assert host.lineage(name)['hashes']==old['hashes']
+          c.atomic_bytes(host.config(name),original)
+          print('NONSTANDARD_HTTP01_PORT_REJECTED',flush=True)
+          same=issued({'kind':'renew','name':name,'force':False},changed=False)
           assert same['hashes']==old['hashes'] and same['links']==old['links']
           time.sleep(2)
           fresh=issued({'kind':'renew','name':name,'force':True})
@@ -219,7 +228,6 @@ jobs:
                       time.sleep(.2)
                   raise AssertionError('Nginx did not serve exact live lineage')
               before=expect_live()
-              old=host.lineage(name)
               assert host.ingress(name)==[{'id':nginx,'path':f'/etc/letsencrypt/live/{name}/fullchain.pem','restart':False}]
               # Existing known inert hook must survive successful forced renewal.
               conf=host.config(name)
@@ -244,101 +252,6 @@ jobs:
               print('REAL_NGINX_FAILED_ACTIVATION_ROLLBACK_LIVE_TLS_OK',flush=True)
           finally:
               subprocess.run(['docker','rm','-f',nginx],check=True,stdout=subprocess.DEVNULL)
-          print('ISOLATED_REAL_ACME_QUALIFICATION_OK',flush=True)
-          PY
-          sudo ip netns exec "$ns" env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/src/modules" python3 "$root/proof.py" "$root"
-,actual)
-          assert port and port.group(1)=='80', 'Certbot did not persist the expected standard port'
-          print('ACTUAL_CERTBOT_RENEWAL_HTTP01_PORT='+port.group(1),flush=True)
-          original=actual.encode()
-          c.atomic_bytes(host.config(name),re.sub(r'(?m)^(\s*http01_port\s*=\s*)80\s*({'kind':'renew','name':name,'force':False},changed=False)
-          assert same['hashes']==old['hashes'] and same['links']==old['links']
-          time.sleep(2)
-          fresh=issued({'kind':'renew','name':name,'force':True})
-          assert fresh['hashes']['cert']!=old['hashes']['cert'] and fresh['expiresAt']>old['expiresAt']
-          assert all((root/'live'/name/(i+'.pem')).is_symlink() for i in c.PEMS)
-          print('REAL_STANDALONE_ISSUE_AND_RENEW_OK',flush=True)
-          # A stage-only domain rejection does not create a production lineage or account material for that domain.
-          deny='rwx-acme-deny.example.com'
-          prod_before={p.name for p in (root/'renewal').glob('*.conf')}
-          denied=plan_apply({'kind':'issue','domain':deny,'source':'standalone','wildcard':False})
-          assert denied['status']=='error' and denied['stage']=='staging' and denied['rollback']=='complete'
-          assert host.absent(deny) and {p.name for p in (root/'renewal').glob('*.conf')}==prod_before
-          print('REAL_STAGING_REJECTION_NO_PRODUCTION_WRITES_OK',flush=True)
-          # Existing webroot, occupied port must reject standalone. Certbot itself serves HTTP challenge in webroot.
-          web=Path('/var/www/rwx-cert-acme-fixture')
-          with (fixture/'webroot.log').open('wb') as output:
-              server=subprocess.Popen(['python3','-m','http.server','80','--bind','127.0.0.1','--directory',str(web)],stdout=output,stderr=output)
-              try:
-                  for i in range(20):
-                      try:
-                          with socket.create_connection(('127.0.0.1',80),timeout=1):break
-                      except OSError:time.sleep(.2)
-                  else:raise AssertionError('HTTP fixture did not listen')
-                  busy='rwx-acme-busy.example.com'
-                  assert dispatch('certificates.plan',{'kind':'issue','domain':busy,'source':'standalone','wildcard':False})['status']=='error'
-                  assert host.absent(busy)
-                  seed='rwx-acme-webroot-seed.example.com'
-                  with tempfile.TemporaryDirectory() as d:
-                      host.certbot(seed,[seed],{'method':'webroot','webroot':str(web)},False,Path(d))
-                  assert host.method(seed)['method']=='webroot'
-                  new='rwx-acme-webroot-new.example.com'
-                  w=issued({'kind':'issue','domain':new,'source':seed,'wildcard':False})
-                  time.sleep(2)
-                  r=issued({'kind':'renew','name':new,'force':True})
-                  assert r['hashes']['cert']!=w['hashes']['cert'] and r['expiresAt']>w['expiresAt']
-                  assert server.poll() is None, 'ingress stopped'
-                  print('REAL_WEBROOT_ISSUE_AND_RENEW_WITH_PORT80_BUSY_OK',flush=True)
-              finally:
-                  server.terminate();server.wait(timeout=10)
-          print('ISOLATED_REAL_ACME_QUALIFICATION_OK',flush=True)
-          PY
-          sudo ip netns exec "$ns" env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/src/modules" python3 "$root/proof.py" "$root"
-,r'\g<1>5002',actual).encode())
-          assert dispatch('certificates.plan',{'kind':'renew','name':name,'force':True})['status']=='error'
-          assert host.lineage(name)['hashes']==old['hashes']
-          c.atomic_bytes(host.config(name),original)
-          print('NONSTANDARD_HTTP01_PORT_REJECTED',flush=True)
-          same=issued({'kind':'renew','name':name,'force':False},changed=False)
-          assert same['hashes']==old['hashes'] and same['links']==old['links']
-          time.sleep(2)
-          fresh=issued({'kind':'renew','name':name,'force':True})
-          assert fresh['hashes']['cert']!=old['hashes']['cert'] and fresh['expiresAt']>old['expiresAt']
-          assert all((root/'live'/name/(i+'.pem')).is_symlink() for i in c.PEMS)
-          print('REAL_STANDALONE_ISSUE_AND_RENEW_OK',flush=True)
-          # A stage-only domain rejection does not create a production lineage or account material for that domain.
-          deny='rwx-acme-deny.example.com'
-          prod_before={p.name for p in (root/'renewal').glob('*.conf')}
-          denied=plan_apply({'kind':'issue','domain':deny,'source':'standalone','wildcard':False})
-          assert denied['status']=='error' and denied['stage']=='staging' and denied['rollback']=='complete'
-          assert host.absent(deny) and {p.name for p in (root/'renewal').glob('*.conf')}==prod_before
-          print('REAL_STAGING_REJECTION_NO_PRODUCTION_WRITES_OK',flush=True)
-          # Existing webroot, occupied port must reject standalone. Certbot itself serves HTTP challenge in webroot.
-          web=Path('/var/www/rwx-cert-acme-fixture')
-          with (fixture/'webroot.log').open('wb') as output:
-              server=subprocess.Popen(['python3','-m','http.server','80','--bind','127.0.0.1','--directory',str(web)],stdout=output,stderr=output)
-              try:
-                  for i in range(20):
-                      try:
-                          with socket.create_connection(('127.0.0.1',80),timeout=1):break
-                      except OSError:time.sleep(.2)
-                  else:raise AssertionError('HTTP fixture did not listen')
-                  busy='rwx-acme-busy.example.com'
-                  assert dispatch('certificates.plan',{'kind':'issue','domain':busy,'source':'standalone','wildcard':False})['status']=='error'
-                  assert host.absent(busy)
-                  seed='rwx-acme-webroot-seed.example.com'
-                  with tempfile.TemporaryDirectory() as d:
-                      host.certbot(seed,[seed],{'method':'webroot','webroot':str(web)},False,Path(d))
-                  assert host.method(seed)['method']=='webroot'
-                  new='rwx-acme-webroot-new.example.com'
-                  w=issued({'kind':'issue','domain':new,'source':seed,'wildcard':False})
-                  time.sleep(2)
-                  r=issued({'kind':'renew','name':new,'force':True})
-                  assert r['hashes']['cert']!=w['hashes']['cert'] and r['expiresAt']>w['expiresAt']
-                  assert server.poll() is None, 'ingress stopped'
-                  print('REAL_WEBROOT_ISSUE_AND_RENEW_WITH_PORT80_BUSY_OK',flush=True)
-              finally:
-                  server.terminate();server.wait(timeout=10)
           print('ISOLATED_REAL_ACME_QUALIFICATION_OK',flush=True)
           PY
           sudo ip netns exec "$ns" env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/src/modules" python3 "$root/proof.py" "$root"
