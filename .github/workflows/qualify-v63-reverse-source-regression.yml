@@ -18,12 +18,12 @@ jobs:
     - name: Exact candidate host installation manifest and full regression
       run: |
         set -euo pipefail
-        candidate=79c9d11c10f79e6eacc7effed6b09870a8c09f6e
+        candidate=492449e19440884628534b91cf88723a8ab35600
         git fetch --no-tags origin refs/heads/candidate/v63-reverse-cascade-gate-20261229
         git checkout --detach "$candidate"
         test "$(git rev-parse HEAD)" = "$candidate"
-        test "$(git rev-parse HEAD^)" = 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d
-        test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' src/modules/edition.sh src/modules/ops_reverse_cascade.py tests/ops_daemon_test.py | sort)"
+        git merge-base --is-ancestor 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD
+        test "$(git diff --name-only 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD | sort)" = "$(printf '%s\n' src/modules/edition.sh src/modules/ops_reverse_cascade.py tests/ops_daemon_test.py tests/ops_reverse_cascade_test.py | sort)"
         echo "e378080532fa8bfbc007e913e07cd98c07975a07092d54b9d92943e02dbfb7a7  src/modules/ops_reverse_cascade.py" | sha256sum -c -
         grep -Fx 'e378080532fa8bfbc007e913e07cd98c07975a07092d54b9d92943e02dbfb7a7  ops_reverse_cascade.py' src/modules/edition.sh
         python3 -m unittest discover -s tests -p 'ops_*test.py'
