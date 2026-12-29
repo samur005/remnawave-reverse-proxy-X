@@ -39,3 +39,5 @@ jobs:
           grep -Fx REAL_DB_VALKEY_INTERNAL_ROUTE_CAS_ONLY_PASS "$RUNNER_TEMP/rwx-management-db.log"
 
 # Bounded data fixture diagnostic retry; no product code changes.
+
+# Xray finalrule preserved with isolated explicit origin route.
