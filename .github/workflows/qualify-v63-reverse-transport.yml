@@ -55,3 +55,5 @@ jobs:
         sudo env NODE_PATH="$RUNNER_TEMP/rwx-transport-deps/node_modules" "$(command -v node)" tests/qualification_reverse_transport_fixture.cjs "$RUNNER_TEMP/rwx-transport-backend"
         grep -Fx ACTUAL_HOST_DISPATCH_APPLY_SYNTHETIC_STATE_VERIFIED "$RUNNER_TEMP/rwx-transport-fixture.log"
         echo V63_REVERSE_GATE_QUALIFICATION_SOCKET_OK
+
+# Retry qualification after GitHub account verification was restored.
