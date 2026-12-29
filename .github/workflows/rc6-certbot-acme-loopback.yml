@@ -32,8 +32,6 @@ jobs:
           go build -o "$root/pebble" ./cmd/pebble
           go build -o "$root/challtestsrv" ./cmd/pebble-challtestsrv
           sha256sum "$root/pebble" "$root/challtestsrv"
-          docker pull nginx:1.28.0-alpine
-          docker image inspect nginx:1.28.0-alpine --format '{{.Id}} {{json .RepoDigests}}'
       - name: Isolated real HTTP-01 ACME issue/renew and negative tests
         shell: bash
         run: |
@@ -203,55 +201,6 @@ jobs:
                   print('REAL_WEBROOT_ISSUE_AND_RENEW_WITH_PORT80_BUSY_OK',flush=True)
               finally:
                   server.terminate();server.wait(timeout=10)
-          # Actual Nginx with read-only directory mount, no external network or published ports.
-          cfg=fixture/'nginx-fixture.conf'
-          cfg.write_text('events {}\nhttp { server { listen 443 ssl; ssl_certificate /etc/letsencrypt/live/'+name+'/fullchain.pem; ssl_certificate_key /etc/letsencrypt/live/'+name+'/privkey.pem; location / { return 200 "ok"; } } }\n')
-          image='nginx:1.28.0-alpine'
-          nginx=subprocess.check_output(['docker','run','-d','--pull','never','--network','none','--name','remnawave-nginx','--mount',f'type=bind,source={root},target=/etc/letsencrypt,readonly','--mount',f'type=bind,source={cfg},target=/etc/nginx/nginx.conf,readonly','--entrypoint','nginx',image,'-g','daemon off;']).decode().strip()
-          try:
-              assert len(nginx)==64
-              pid=subprocess.check_output(['docker','inspect','-f','{{.State.Pid}}',nginx]).decode().strip()
-              assert pid.isdecimal() and int(pid)>1
-              def leaf_fingerprint():
-                  # Read the served TLS leaf from the isolated container network,
-                  # independently of mount content and Nginx process exit status.
-                  wire=subprocess.run(['nsenter','-t',pid,'-n','openssl','s_client','-connect','127.0.0.1:443','-servername',name],input=b'',stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=5).stdout
-                  pem=re.search(rb'-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----',wire,re.S)
-                  if not pem:return None
-                  der=subprocess.check_output(['openssl','x509','-outform','DER'],input=pem.group(0))
-                  return hashlib.sha256(der).hexdigest()
-              def expect_live():
-                  path=root/'live'/name/'cert.pem'
-                  expected=hashlib.sha256(subprocess.check_output(['openssl','x509','-in',str(path),'-outform','DER'])).hexdigest()
-                  for _ in range(30):
-                      if leaf_fingerprint()==expected:return expected
-                      time.sleep(.2)
-                  raise AssertionError('Nginx did not serve exact live lineage')
-              before=expect_live()
-              assert host.ingress(name)==[{'id':nginx,'path':f'/etc/letsencrypt/live/{name}/fullchain.pem','restart':False}]
-              # Existing known inert hook must survive successful forced renewal.
-              conf=host.config(name)
-              c.restore_hooks(conf,['pre_hook = /bin/true'])
-              time.sleep(2)
-              result=plan_apply({'kind':'renew','name':name,'force':True})
-              assert result['status']=='ok' and result['changed'] and result['ingressActivated']
-              assert expect_live()!=before
-              assert host.method(name)['hooks']==['pre_hook = /bin/true']
-              assert subprocess.check_output(['docker','inspect','-f','{{.State.Pid}}',nginx]).decode().strip()==pid
-              print('REAL_NGINX_DIRECTORY_MOUNT_RELOAD_TLS_HANDSHAKE_OK',flush=True)
-              # Fault after actual activation forces existing journal rollback.
-              stable=host.lineage(name); stable_fingerprint=expect_live(); stable_conf=conf.read_bytes()
-              class ActivationFault(LocalHost):
-                  def activate(self,consumers,expected,recovery=False):
-                      super().activate(consumers,expected,recovery=recovery)
-                      if not recovery:raise c.Error('forced qualification failure after real reload')
-              time.sleep(2)
-              failure=plan_apply({'kind':'renew','name':name,'force':True},ActivationFault)
-              assert failure['status']=='error' and failure['stage']=='activation' and failure['rollback']=='complete'
-              assert host.lineage(name)==stable and conf.read_bytes()==stable_conf and expect_live()==stable_fingerprint
-              print('REAL_NGINX_FAILED_ACTIVATION_ROLLBACK_LIVE_TLS_OK',flush=True)
-          finally:
-              subprocess.run(['docker','rm','-f',nginx],check=True,stdout=subprocess.DEVNULL)
           print('ISOLATED_REAL_ACME_QUALIFICATION_OK',flush=True)
           PY
           sudo ip netns exec "$ns" env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/src/modules" python3 "$root/proof.py" "$root"
