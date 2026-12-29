@@ -88,6 +88,57 @@ async function init(){
   assert.equal(await routeHealth(m,u2),'verified');
   console.log('ACTUAL_DB_LIFECYCLE_AND_PRODUCTION_FENCE_REFUSAL_OK');
 }
+async function expiryWhileWaiting(){
+  const m=manager(),s=await state(m,2,'direct');
+  const probe=await m.probe(s,'reverse');assert.equal(probe.health,'verified');assert.ok(probe.proof);
+  const proofAt=Date.now(),entered=deferred(),release=deferred();
+  const held=m.routeRequestWithAdmission(u2,45000,'read',async r=>{
+    assert.equal(r.proxy,null);entered.resolve();await release.promise;return 'released';
+  },()=>{throw Error('admission denied');});
+  await entered.promise;
+  let pending:Promise<boolean>|undefined;
+  try{
+    // Actual wall time, not a mocked clock. Enter CAS before proof expiration.
+    await sleep(28000);
+    const age=Date.now()-proofAt;
+    assert.ok(age>=28000&&age<29500,'fixture missed pre-expiry CAS window');
+    let settled=false;
+    pending=m.compareAndSet(s,'reverse',probe.proof).then(v=>{settled=true;return v;});
+    // Observe the actual PostgreSQL row-lock wait, not only a timer.
+    let waiting=false;
+    for(let i=0;i<20;i++){
+      const rows=await db.$queryRaw<{waiting:boolean}[]>`SELECT EXISTS (
+        SELECT 1 FROM pg_stat_activity WHERE pid<>pg_backend_pid()
+        AND wait_event_type='Lock' AND query LIKE '%rwx_management_route_cas%'
+      ) AS waiting`;
+      if(rows[0]?.waiting){waiting=true;break;}
+      await sleep(50);
+    }
+    assert.equal(waiting,true,'CAS did not reach SQL lock wait');
+    const delay=31500-(Date.now()-proofAt);
+    if(delay>0)await sleep(delay);
+    assert.equal(settled,false,'CAS did not wait on row admission');
+  }finally{release.resolve();await held;}
+  assert.ok(pending);
+  const result=await pending;
+  assert.ok(Date.now()-proofAt>30000);
+  if(process.env.RWX_EXPECT_LEGACY_EXPIRY==='1'){
+    assert.equal(result,true,'baseline no longer reproduces expiry gap');
+    const changed=await state(m,2,'reverse');
+    assert.equal(BigInt(changed.generation!),BigInt(s.generation!)+1n);
+    console.log('LEGACY_EXPIRED_HEALTH_PROOF_APPLIED_AFTER_REAL_ROW_LOCK');
+    const fresh=await m.probe(changed,'direct');
+    assert.equal(fresh.health,'verified');assert.ok(fresh.proof);
+    assert.equal(await m.compareAndSet(changed,'direct',fresh.proof),true);
+  }else{
+    assert.equal(result,false,'expired proof changed a route after SQL lock wait');
+    const after=await state(m,2,'direct');assert.equal(after.generation,s.generation);
+    assert.equal(await m.compareAndSet(s,'reverse',probe.proof),false);
+    console.log('EXPIRED_HEALTH_PROOF_REJECTED_AFTER_REAL_ROW_LOCK');
+  }
+  assert.equal(await routeHealth(m,u2),'verified');
+}
+
 async function directDrop(){
   const m=manager(),snapshot=await state(m,1,'direct');
   const direct=await m.probe(snapshot,'direct');assert.equal(direct.health,'unreachable');assert.equal(direct.proof,undefined);
@@ -114,7 +165,7 @@ async function directDrop(){
   assert.equal(await m.compareAndSet(snapshot,'reverse',reverse.proof),false);
   const next=await state(m,1,'reverse');
   assert.equal(BigInt(next.generation!),BigInt(snapshot.generation!)+1n);
-  assert.equal(await repo.cas(snapshot,null,(await provider.get(u1)).marker),null);
+  assert.equal(await (repo.cas as any)(snapshot,null,(await provider.get(u1)).marker,Date.now()+15000),null);
   // Public DB holds a marker only; actual private credentials remain in host
   // record and never in DB/proxy field.
   const node=await db.nodes.findUniqueOrThrow({where:{uuid:u1}});
@@ -194,6 +245,7 @@ async function main(){
   await db.$connect();
   try{
     if(stage==='initialize')await init();
+    else if(stage==='expiry')await expiryWhileWaiting();
     else if(stage==='direct-drop')await directDrop();
     else if(stage==='recovered')await recovered();
     else if(stage==='ssh-drop')await reserveDropped();
