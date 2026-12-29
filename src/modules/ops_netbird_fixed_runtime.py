@@ -52,6 +52,11 @@ def _validate(paths,origin,pin,operation):
     except (ValueError,TypeError):raise ValueError('Invalid fixed origin') from None
     if not host or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',host) or origin!='https://'+host or str(ip)!=pin or not ip.is_global or ip.is_private or ip.is_multicast or ip.is_reserved:
         raise ValueError('Invalid fixed origin')
+    labels=host.split('.')
+    if len(host)>253 or len(labels)<2 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part) for part in labels) or host=='netbird.io' or host.endswith('.netbird.io'):
+        raise ValueError('Invalid self-hosted origin')
+    deny=('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.0.2.0/24','192.168.0.0/16','198.18.0.0/15','198.51.100.0/24','203.0.113.0/24','224.0.0.0/4','240.0.0.0/4')
+    if any(ip in ipaddress.IPv4Network(net) for net in deny):raise ValueError('Invalid public origin IP')
     return host
 
 
@@ -79,7 +84,6 @@ def _artifact_check():
 [ -f "$artifact" ] && [ ! -L "$artifact" ]
 case "$(stat -c '%u:%a:%h' "$artifact")" in 0:600:1|0:700:1) ;; *) exit 4 ;; esac
 printf '%s  %s\\n' "$sha" "$artifact" | sha256sum -c - >/dev/null
-[ -f "$stock" ] && [ ! -L "$stock" ] || :
 [ -e /sys/fs/cgroup/cgroup.controllers ]
 command -v systemctl >/dev/null && command -v systemd-run >/dev/null && command -v python3 >/dev/null
 '''
@@ -127,7 +131,7 @@ def canary(path):
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(b'baseline',('127.0.0.1',port))
             assert udp.recvfrom(64)[0]==b'baseline'
             (path/'events').write_text('')
-            (path/'ready').write_text(str(port))
+            (path/'ready').write_text(json.dumps({'port':port,'netns':os.readlink('/proc/self/ns/net')}))
             end=time.monotonic()+15
             while time.monotonic()<end:
                 for s in select.select([tcp,udp],[],[],0.1)[0]:
@@ -142,12 +146,14 @@ def guard(host,pin):
         with ssl.create_default_context().wrap_socket(raw,server_hostname=host):pass
     with tempfile.TemporaryDirectory(prefix='rwx-fixed-guard.',dir='/run') as temp:
         p=Path(temp);unit='rwx-netbird-canary-'+secrets.token_hex(8)+'.service'
-        subprocess.run(['systemd-run','--quiet','--collect','--unit='+unit,'--property=RuntimeMaxSec=15','/usr/bin/python3',__file__,'canary',temp],check=True,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        subprocess.run(['systemd-run','--quiet','--collect','--unit='+unit,'--property=RuntimeMaxSec=15','--property=NetworkNamespacePath=/proc/'+str(os.getpid())+'/ns/net','/usr/bin/python3',__file__,'canary',temp],check=True,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         try:
             for _ in range(40):
                 if (p/'ready').exists() and (p/'events').exists():break
                 time.sleep(.1)
-            port=int((p/'ready').read_text())
+            ready=json.loads((p/'ready').read_text())
+            if ready.get('netns')!=os.readlink('/proc/self/ns/net'):raise RuntimeError('Canary namespace differs')
+            port=int(ready['port'])
             if not 1<=port<=65535:raise RuntimeError('Invalid canary')
             subprocess.run(['systemctl','is-active','--quiet',unit],check=True,timeout=3)
             try:s=socket.create_connection(('127.0.0.1',port),timeout=1)
