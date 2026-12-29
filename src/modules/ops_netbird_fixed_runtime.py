@@ -250,6 +250,7 @@ undo() {{
       systemctl stop "$service" || exit 9
       rm -- "$drop"; rmdir -- "$dropdir" || exit 9
       systemctl daemon-reload && systemctl start "$service" || exit 9
+      ( {_stock_disconnected()} ) || exit 9
     elif [ -e "$drop" ] || [ -L "$drop" ]; then exit 9
     fi
     if [ -d "$dropdir" ] && [ ! -L "$dropdir" ]; then rmdir -- "$dropdir" || exit 9; fi
@@ -286,10 +287,21 @@ printf 'FIXED_RUNTIME_ACTIVATED\\n'
 
 def rollback_script(origin,pin,operation,paths=DEFAULT):
     _validate(paths,origin,pin,operation)
-    return _variables(paths,operation)+_owned_runtime()+'''# Stop only the exact operation-owned custom unit. Stock configuration
+    return _variables(paths,operation)+'''# Stop only the exact operation-owned custom unit. Stock configuration
 # was never mounted into the custom daemon; original stock state retained.
-systemctl stop "$service"
-rm -- "$drop"; rmdir -- "$dropdir"
+'''+'''[ -d "$fixed" ] && [ ! -L "$fixed" ] && [ "$(stat -c '%u:%a' "$fixed")" = 0:700 ]
+[ -f "$fixed/operation" ] && [ ! -L "$fixed/operation" ] && [ "$(cat "$fixed/operation")" = "$op" ]
+phase="$fixed/rollback"
+if [ -e "$drop" ] || [ -L "$drop" ]; then
+'''+_owned_runtime()+'''  [ ! -L "$phase" ]
+  printf '%s\\n' "$op" > "$phase"
+  systemctl stop "$service"
+  rm -- "$drop"; rmdir -- "$dropdir"
+else
+  [ -f "$phase" ] && [ ! -L "$phase" ] && [ "$(cat "$phase")" = "$op" ]
+  if [ -d "$dropdir" ] && [ ! -L "$dropdir" ]; then rmdir -- "$dropdir"; fi
+  [ ! -e "$dropdir" ] && [ ! -L "$dropdir" ]
+fi
 systemctl daemon-reload
 systemctl start "$service"
 '''+_stock_disconnected()+'''rm -rf -- "$fixed"
