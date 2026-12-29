@@ -231,6 +231,7 @@ Environment=SSL_CERT_FILE=$fixture/ca.crt
 Environment=RWX_NB_FIXED_HOST=mesh.example.net
 Environment=RWX_NB_FIXED_IP=$fixed
 Environment=NB_FORCE_RELAY=true
+Environment=NB_WG_KERNEL_DISABLED=true
 Environment=GODEBUG=netdns=go
 ProtectControlGroups=yes
 NoNewPrivileges=yes
@@ -300,6 +301,8 @@ log='\n'.join(f.read_text(errors='replace')[-100000:] for f in files if f.exists
 for name,terms in {'config':['fixed origin','unapproved','unsupported','foreign stun','metrics unsupported'],'permission':['permission denied','operation not permitted'],'tls':['certificate','x509'],'dns':['no such host','lookup'],'relay':['relay'],'signal':['signal'],'management':['management'],'network':['no route','network is unreachable'],'setup':['setup key','setup-key'],'profile':['profile'],'timeout':['context deadline','timed out']}.items():
     n=sum(log.count(t) for t in terms)
     if n:print('SANITIZED_CATEGORY',name,n)
+for category,terms in {'loopback_proxy_permission':['loopback proxy','operation not permitted'],'raw_proxy_permission':['raw socket','operation not permitted'],'wireguard_local_udp_failure':['local wireguard port','permission'],'relay_dial_permission':['relay','operation not permitted'],'bind_proxy_factory':['will produce bind proxy'],'kernel_proxy_factory':['will produce udp proxy'],'kernel_wg_disabled':['wireguard','userspace']}.items():
+    print('SANITIZED_EXACT_CLASS',category,sum(all(t in line for t in terms) for line in log.splitlines()))
 PY
   done
   ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); print("MANAGEMENT_PEER_COUNT",len(p))' || true
