@@ -43,7 +43,7 @@ jobs:
           systemctl is-active --quiet remnawave-maintenance.service
           docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
           docker compose ps -q | sort > /tmp/maintenance-containers.before
-          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid"; done < /tmp/maintenance-containers.before > /tmp/maintenance-mounts.before
+          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid" | jq -cS 'sort_by(.Destination)'; done < /tmp/maintenance-containers.before > /tmp/maintenance-mounts.before
           docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 GET rwx-fixture-persisted | grep -Fx release-only
           stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.before
           stat -c '%u:%a:%F' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket.before
@@ -57,8 +57,8 @@ jobs:
           systemctl is-active --quiet remnawave-maintenance.service
           docker compose ps -q | sort > /tmp/maintenance-containers.after
           cmp /tmp/maintenance-containers.before /tmp/maintenance-containers.after
-          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid"; done < /tmp/maintenance-containers.after > /tmp/maintenance-mounts.after
-          cmp /tmp/maintenance-mounts.before /tmp/maintenance-mounts.after
+          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid" | jq -cS 'sort_by(.Destination)'; done < /tmp/maintenance-containers.after > /tmp/maintenance-mounts.after
+          diff -u /tmp/maintenance-mounts.before /tmp/maintenance-mounts.after
           docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 GET rwx-fixture-persisted | grep -Fx release-only
           stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.after
           cmp /tmp/maintenance-dir.before /tmp/maintenance-dir.after
