@@ -20,7 +20,7 @@ jobs:
           test "$(git diff --name-only 01ffafdd39ef043d79ba23de425962ec8cf12689 HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
           python3 -m py_compile src/modules/ops_netbird_fixed_runtime.py src/modules/ops_netbird_setup.py
           bash -n qualification/netbird-fixed-runtime/lifecycle.sh
-          python3 -m unittest discover -s tests -p 'test*netbird*py'
+          python3 -m unittest discover -s tests -p '*netbird*_test.py'
       - name: Isolated exact custom and stock build, install and runtime lifecycle
         run: |
           set -euo pipefail
