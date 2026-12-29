@@ -1,0 +1,99 @@
+name: Actual ARM64 install through enrolled SSH on a disposable host
+on:
+  push:
+    branches: [qualify/netbird-join-arm64-v63]
+    paths: ['.github/workflows/test-v63-netbird-arm64-ssh.yml']
+permissions:
+  contents: read
+jobs:
+  arm64-ssh:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualify/netbird-join-arm64-v63'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = aarch64
+          test "$(sha256sum src/modules/ops_netbird_setup.py | cut -d' ' -f1)" = 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02
+          sudo modprobe tun
+          sudo test -c /dev/net/tun
+          if ! test -x /usr/sbin/sshd; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends openssh-server
+          fi
+          d=$(sudo mktemp -d /var/tmp/rwx-arm64-ssh.XXXXXXXX)
+          trap 'sudo sh -c "test ! -f $d/sshd.pid || kill \$(cat $d/sshd.pid)" || true; sudo rm -rf "$d"; sudo systemctl stop netbird || true' EXIT
+          sudo install -d -m 700 "$d/ssh" "$d/remote-exec" /run/sshd
+          key="$d/ssh/remnawave-bridge-0123456789abcdef01234567"
+          sudo ssh-keygen -q -N '' -t ed25519 -f "$key"
+          sudo ssh-keygen -q -N '' -t ed25519 -f "$d/hostkey"
+          sudo ssh-keygen -q -N '' -t ed25519 -f "$d/wrong-key"
+          sudo cp "$key.pub" "$d/authorized_keys"
+          sudo chmod 600 "$d/authorized_keys"
+          sudo sh -c "printf '[127.0.0.1]:22222 '; cut -d' ' -f1,2 $d/hostkey.pub" | sudo tee "$d/ssh/known_hosts" >/dev/null
+          sudo chmod 600 "$d/ssh/known_hosts"
+          cat <<EOF | sudo tee "$d/sshd.conf" >/dev/null
+          Port 22222
+          ListenAddress 127.0.0.1
+          HostKey $d/hostkey
+          PidFile $d/sshd.pid
+          PermitRootLogin prohibit-password
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          AuthenticationMethods publickey
+          PubkeyAuthentication yes
+          AuthorizedKeysFile $d/authorized_keys
+          AllowUsers root
+          UsePAM yes
+          StrictModes yes
+          AllowTcpForwarding no
+          X11Forwarding no
+          PermitTTY no
+          LogLevel ERROR
+          EOF
+          sudo /usr/sbin/sshd -t -f "$d/sshd.conf"
+          sudo /usr/sbin/sshd -f "$d/sshd.conf"
+          printf 'host=127.0.0.1\nuser=root\nport=22222\nkey=%s\n' "$key" | sudo tee "$d/remote-exec/fixture.target" >/dev/null
+          sudo chmod 600 "$d/remote-exec/fixture.target"
+          sudo env PYTHONPATH="$PWD/src/modules" RWX_ARM_FIXTURE="$d" python3 - <<'PY'
+          from pathlib import Path
+          import os
+          import ops_netbird_setup as n
+          import ops_bridge as b
+          root=Path(os.environ["RWX_ARM_FIXTURE"])
+          b.RR_DIR=root
+          assert b.public_ip("127.0.0.1") is None
+          try: b.Remote("127.0.0.1")
+          except b.BridgeError: pass
+          else: raise AssertionError("stable public-address gate unexpectedly admits loopback")
+          # Fixture-only allowlist for localhost. All production code remains
+          # immutable; this changes ONLY the address-eligibility predicate in
+          # this process so real SSH runs against disposable hosted ARM64.
+          original=b.public_ip
+          b.public_ip=lambda ip: ip if ip=="127.0.0.1" else original(ip)
+          remote=b.Remote("127.0.0.1")
+          assert "-F" in remote.argv and "HostKeyAlgorithms=ssh-ed25519" in remote.argv
+          before=n._inspect(remote)
+          assert before["architecture"]=="arm64" and not before["installed"] and not before["stale"] and not before["owned"] and before["requirements"] and before["tun"]
+          kh=root/"ssh/known_hosts"; good=kh.read_text()
+          kh.write_text("[127.0.0.1]:22222 "+" ".join((root/"wrong-key.pub").read_text().split()[:2])+"\n")
+          try:
+              n._inspect(b.Remote("127.0.0.1"))
+          except b.BridgeError: print("WRONG_SSH_HOST_KEY_REFUSED")
+          else: raise AssertionError("wrong SSH host key accepted")
+          finally: kh.write_text(good)
+          assert remote.run(n._install_script("arm64"),timeout=140)=="INSTALLED"
+          after=n._inspect(remote)
+          assert after["installed"] and after["version"]==n.VERSION and after["owned"]
+          assert not after["managementConnected"] and not after["signalConnected"]
+          assert n._same_routes(after,before)
+          assert remote.run('systemctl is-active netbird',timeout=15)=="active"
+          try: remote.run(n._install_script("arm64"),timeout=15)
+          except b.BridgeError: print("REPEAT_INSTALL_REFUSED")
+          else: raise AssertionError("repeat install accepted")
+          print("ACTUAL_NATIVE_ARM64_PINNED_SSH_INSTALL_PASS")
+          PY
