@@ -1,0 +1,83 @@
+name: Qualify in-place RC6 maintenance upgrade with live narrow-lock fixture
+on:
+  push:
+    branches: [release/v63-candidate-rc6-remote-install]
+    paths: ['.github/workflows/test-v63-maintenance-upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-candidate-rc6-remote-install'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only 7acfeb7bb4fa8280181b3e4ce1285c76ff596170 HEAD | tr '\n' ' ')" = '.github/workflows/test-v63-installer.yml .github/workflows/test-v63-maintenance-upgrade.yml '
+          sha256sum src/modules/edition.sh
+          git show adde212507dae8d71900d97ce5d3b32cde87108e:src/modules/edition.sh > "$RUNNER_TEMP/old-edition.sh"
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          python3 - <<'PY'
+          import sys, hashlib, pathlib
+          sys.path.insert(0,'src/modules')
+          import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          assert not d.SUPPORTED and not c.SUPPORTED
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_netbird_setup.py').read_bytes()).hexdigest()=='7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02'
+          PY
+          # Only runner-local pin is substituted; branch installer remains intentionally unusable.
+          sed -i 's/@RC6_UNPUBLISHED_SOURCE_COMMIT@/7acfeb7bb4fa8280181b3e4ce1285c76ff596170/' src/modules/edition.sh
+          # Test host modules against the exact currently stable gated backend,
+          # without changing staged RC6 source pins.
+          sed -i -e 's/3.4.11-x.37-v62-rc5/3.4.11-x.37-v62-route-lock-hotfix/g' -e 's/8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014/e373edac291e48fb754f51880380ae511056ecb873a7d441a1e359417ec01f85/g' -e 's/5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62/cf5c7ef043c43d27257b19b42be8f25317d8fa106acda1f122b13d13d9bd377b/g' -e 's/31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6/9510bb1c42425deaa8575cafe3489eb3571a8c1f5ba9d78a7fcd202859e69a64/g' src/modules/edition.sh
+          grep -Fq '3.4.11-x.37-v62-route-lock-hotfix' src/modules/edition.sh
+          grep -Fq '9510bb1c42425deaa8575cafe3489eb3571a8c1f5ba9d78a7fcd202859e69a64' src/modules/edition.sh
+          # Runner-only live fixture: install old maintenance then exercise
+          # exact in-place module upgrade, without touching live containers.
+          python3 - "$RUNNER_TEMP/old-edition.sh" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path('tests/release_fresh_smoke.sh')
+          s=p.read_text()
+          needle='echo V62_RELEASE_INSTALLER_FRESH_SMOKE_OK'
+          assert s.count(needle)==1
+          old=sys.argv[1]
+          lines=f'''
+          (
+            source "{old}"
+            rwx_install_verified_maintenance
+          )
+          # Baseline of existing maintenance + live app, not production.
+          systemctl is-active --quiet remnawave-maintenance.service
+          docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
+          docker compose ps -q | sort > /tmp/maintenance-containers.before
+          stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.before
+          stat -c '%u:%a:%F' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket.before
+          install -m 600 /dev/null /var/lib/remnawave-maintenance/rwx-ci-sentinel
+          sha256sum /var/lib/remnawave-maintenance/rwx-ci-sentinel >/tmp/maintenance-state.before
+          tar --numeric-owner --acls --xattrs -czf /tmp/maintenance-backup.tar.gz /opt/remnawave-maintenance /etc/systemd/system/remnawave-maintenance.service
+          gzip -t /tmp/maintenance-backup.tar.gz
+          rwx_install_verified_maintenance
+          systemctl is-active --quiet remnawave-maintenance.service
+          docker compose ps -q | sort > /tmp/maintenance-containers.after
+          cmp /tmp/maintenance-containers.before /tmp/maintenance-containers.after
+          stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.after
+          cmp /tmp/maintenance-dir.before /tmp/maintenance-dir.after
+          stat -c '%u:%a:%F' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket.after
+          cmp /tmp/maintenance-socket.before /tmp/maintenance-socket.after
+          sha256sum -c /tmp/maintenance-state.before
+          curl -fsS http://127.0.0.1:3001/health | jq -e '.status == "ok"'
+          docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/remnawave-maintenance python3 -c 'import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c; assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED and not d.SUPPORTED and not c.SUPPORTED'
+          printf '%s  %s\\n' 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02 /opt/remnawave-maintenance/ops_netbird_setup.py | sha256sum -c -
+          pid=$(systemctl show -p MainPID --value remnawave-maintenance.service)
+          rwx_install_verified_maintenance
+          test "$pid" = "$(systemctl show -p MainPID --value remnawave-maintenance.service)"
+          echo EXACT_RC6_MAINTENANCE_UPGRADE_AND_IDEMPOTENCE_OK
+          '''
+          p.write_text(s.replace(needle,lines+'\n'+needle))
+          PY
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
