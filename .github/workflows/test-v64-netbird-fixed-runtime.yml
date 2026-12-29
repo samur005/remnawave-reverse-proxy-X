@@ -1,0 +1,55 @@
+name: NetBird side-by-side fixed runtime isolated qualification
+on:
+  push:
+    branches: ['candidate/v64-netbird-fixed-runtime']
+    paths: ['.github/workflows/test-v64-netbird-fixed-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Exact source and host syntax
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git diff --name-only 01ffafdd39ef043d79ba23de425962ec8cf12689 HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
+          python3 -m py_compile src/modules/ops_netbird_fixed_runtime.py src/modules/ops_netbird_setup.py
+          bash -n qualification/netbird-fixed-runtime/lifecycle.sh
+          python3 -m unittest discover -s tests -p 'test*netbird*py'
+      - name: Isolated exact custom and stock build, install and runtime lifecycle
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/netbird-rwx-lifecycle"
+          mkdir "$root"
+          git -C "$root" init -q
+          git -C "$root" fetch --depth=1 https://github.com/netbirdio/netbird.git dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          fixture="$RUNNER_TEMP/proof"
+          mkdir "$fixture"
+          git -C "$fixture" init -q
+          git -C "$fixture" fetch --depth=1 https://github.com/samur005/remnawave-reverse-proxy-X.git de34178ccbf2d2bf1420738bd5ec5b7d910680b9
+          git -C "$fixture" checkout --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = de34178ccbf2d2bf1420738bd5ec5b7d910680b9
+          python3 "$fixture/qualification/netbird-custom-origin/apply.py" "$root"
+          harness="$PWD/qualification/netbird-fixed-runtime/lifecycle.sh"
+          modules="$PWD/src/modules"
+          cd "$root"
+          go version
+          gofmt -w shared/rwxorigin client/grpc/dialer.go client/grpc/dialer_generic.go client/grpc/rwx_origin_lab_test.go shared/relay/client/dialer/ws/ws.go shared/relay/client/dialer/ws/rwx_origin_lab_test.go shared/relay/client/dialer/quic/quic.go client/internal/connect.go client/internal/engine.go
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1-rwx-lab" -o "$RUNNER_TEMP/rwx-netbird" ./client
+          CGO_ENABLED=1 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1" -o "$RUNNER_TEMP/netbird-server" ./combined
+          echo "849016d34b85a1989fd3afcb26911b0ca8e6a54b08acd340f56458f61d619e86  $RUNNER_TEMP/rwx-netbird" | sha256sum -c
+          echo "55dd01d6caf38604c1be023c9fd77d35dff1fed354cd5107490944ff55ca62ca  $RUNNER_TEMP/netbird-server" | sha256sum -c
+          command -v tcpdump || { sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump; }
+          deb="$RUNNER_TEMP/netbird.deb"
+          curl --proto '=https' --proto-redir '=https' -fLsS --max-time 60 https://pkgs.netbird.io/debian/pool/netbird_0.86.1_linux_amd64.deb -o "$deb"
+          echo "47dcf7ed896bcc85e1536a5313a87ac82411ad7ec95d5d33a46f61eff21c2e82  $deb" | sha256sum -c
+          sudo dpkg --install "$deb" >/dev/null
+          sudo systemctl stop netbird.service
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$harness" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" | tee "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ACTUAL_FIXED_RUNTIME_ROLLBACK_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS "$RUNNER_TEMP/rwx-runtime.log"
