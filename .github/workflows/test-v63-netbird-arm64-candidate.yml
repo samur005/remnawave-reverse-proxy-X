@@ -26,3 +26,5 @@ jobs:
           assert not n.JOIN_RELEASE_VERIFIED
           print("ARM64_INSTALL_ONLY_GATE_CANDIDATE_PASS")
           PY
+
+# Rerun after account email verification (2026-12-29 UTC).
