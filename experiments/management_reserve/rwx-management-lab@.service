@@ -1,0 +1,28 @@
+[Unit]
+Description=Experimental RWX management broker %i (not production)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/remnawave-management-rfc1918-lab/broker.py %i
+User=root
+Group=root
+UMask=0077
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+ReadOnlyPaths=/var/lib/remnawave-management-rfc1918-lab
+
+[Install]
+WantedBy=multi-user.target
