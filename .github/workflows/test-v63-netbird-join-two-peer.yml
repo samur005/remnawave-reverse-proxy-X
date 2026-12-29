@@ -1,0 +1,181 @@
+name: NetBird actual two-peer pinned SSH enrollment with live RC6 health
+on:
+  push:
+    branches: [qualify/netbird-join-arm64-v63]
+    paths: ['.github/workflows/test-v63-netbird-join-two-peer.yml']
+permissions:
+  contents: read
+jobs:
+  two-peer:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualify/netbird-join-arm64-v63'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(sha256sum src/modules/ops_netbird_setup.py | cut -d' ' -f1)" = 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash -s <<'FIXTURE'
+          set -euo pipefail
+          source "$PWD/tests/release_fresh_smoke.sh"
+          # Source keeps the actual exact RC6 fixture running in this shell.
+          src="$here"
+          cd "$src"
+          dir=$(mktemp -d /root/rwx-netbird-twopeer.XXXXXXXX)
+          chmod 700 "$dir"
+          cleanup_all() { docker rm -f rwx-nb-peer rwx-nb-server rwx-nb-proxy >/dev/null 2>&1 || true; systemctl stop netbird >/dev/null 2>&1 || true; cd /opt/remnawave; cleanup; }
+          trap cleanup_all EXIT
+          modprobe tun
+          test -c /dev/net/tun
+          gw=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          test -n "$gw"
+          echo "127.0.0.1 nb-qual.test" >> /etc/hosts
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=RWX-NB-QUAL-CA -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' -keyout "$dir/ca.key" -out "$dir/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=nb-qual.test -keyout "$dir/server.key" -out "$dir/server.csr" >/dev/null 2>&1
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:nb-qual.test\nextendedKeyUsage=serverAuth\n' >"$dir/server.ext"
+          openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 2 -extfile "$dir/server.ext" -out "$dir/server.crt" >/dev/null 2>&1
+          cp "$dir/ca.crt" /usr/local/share/ca-certificates/rwx-qual-ca.crt
+          update-ca-certificates >/dev/null
+          mkdir "$dir/data"
+          cat >"$dir/config.yaml" <<EOF
+          server:
+            listenAddress: ":80"
+            exposedAddress: "https://nb-qual.test:443"
+            stunPorts: [3478]
+            metricsPort: 9090
+            healthcheckAddress: ":9000"
+            logLevel: "error"
+            logFile: "console"
+            authSecret: "$(openssl rand -base64 32 | tr -d '=')"
+            dataDir: "/var/lib/netbird"
+            auth:
+              issuer: "https://nb-qual.test/oauth2"
+              signKeyRefreshEnabled: true
+              sessionCookieEncryptionKey: "$(openssl rand -base64 32)"
+              dashboardRedirectURIs:
+                - "https://nb-qual.test/nb-auth"
+                - "https://nb-qual.test/nb-silent-auth"
+              cliRedirectURIs:
+                - "http://localhost:53000/"
+            reverseProxy:
+              trustedHTTPProxies: ["$gw/32"]
+            store:
+              engine: "sqlite"
+              encryptionKey: "$(openssl rand -base64 32)"
+          EOF
+          cat >"$dir/Caddyfile" <<EOF
+          {
+            admin off
+            auto_https disable_redirects
+          }
+          https://nb-qual.test {
+            bind 127.0.0.1 $gw
+            tls /fixture/server.crt /fixture/server.key
+            @grpc header Content-Type application/grpc*
+            reverse_proxy @grpc h2c://127.0.0.1:18081
+            reverse_proxy 127.0.0.1:18081
+          }
+          EOF
+          docker run --name rwx-nb-proxy -d --network host -v "$dir:/fixture:ro" caddy:2.10.2 caddy run --config /fixture/Caddyfile >/dev/null
+          docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p "$gw:3478:3478/udp" -e NB_SETUP_PAT_ENABLED=true -v "$dir/config.yaml:/etc/netbird/config.yaml:ro" -v "$dir/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
+          for i in $(seq 1 30); do curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null && break; sleep 2; done
+          curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          docker build -t rwx-nb-qual-peer - <<'DOCKER'
+          FROM debian:12
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv openssh-server python3 curl ca-certificates iproute2 iptables kmod
+          STOPSIGNAL SIGRTMIN+3
+          CMD ["/sbin/init"]
+          DOCKER
+          # Private Docker cgroup + network namespaces on a disposable GH runner.
+          docker run -d --name rwx-nb-peer --privileged --cgroupns=private -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock --add-host "nb-qual.test:$gw" rwx-nb-qual-peer >/dev/null
+          for i in $(seq 1 30); do docker exec rwx-nb-peer systemctl is-active multi-user.target >/dev/null 2>&1 && break; sleep 2; done
+          docker exec rwx-nb-peer systemctl is-active --quiet multi-user.target
+          docker exec rwx-nb-peer test -c /dev/net/tun
+          docker cp "$dir/ca.crt" rwx-nb-peer:/usr/local/share/ca-certificates/rwx-qual-ca.crt
+          docker exec rwx-nb-peer update-ca-certificates >/dev/null
+          docker exec rwx-nb-peer curl --noproxy '*' -fsS --max-time 8 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          install -d -m 700 "$dir/rr/ssh" "$dir/rr/remote-exec" "$dir/state"
+          key="$dir/rr/ssh/remnawave-bridge-0123456789abcdef01234567"
+          ssh-keygen -q -N '' -t ed25519 -f "$key"
+          docker exec rwx-nb-peer install -d -m 700 /root/.ssh
+          docker cp "$key.pub" rwx-nb-peer:/root/.ssh/authorized_keys
+          docker exec rwx-nb-peer chmod 600 /root/.ssh/authorized_keys
+          docker exec rwx-nb-peer sh -c 'printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n" > /etc/ssh/sshd_config.d/rwx-qual.conf; ssh-keygen -A; systemctl restart ssh; systemctl is-active --quiet ssh'
+          nodeip=$(docker inspect rwx-nb-peer --format '{{.NetworkSettings.Networks.bridge.IPAddress}}')
+          test -n "$nodeip"
+          hostkey=$(docker exec rwx-nb-peer cat /etc/ssh/ssh_host_ed25519_key.pub)
+          printf '%s %s\n' "$nodeip" "$hostkey" > "$dir/rr/ssh/known_hosts"
+          chmod 600 "$dir/rr/ssh/known_hosts"
+          printf 'host=%s\nuser=root\nport=22\nkey=%s\n' "$nodeip" "$key" > "$dir/rr/remote-exec/fixture.target"
+          chmod 600 "$dir/rr/remote-exec/fixture.target"
+          docker exec -d rwx-nb-peer python3 -m http.server 2222 --bind 0.0.0.0
+          env PYTHONPATH="$src/src/modules" RWX_NB_FIX_DIR="$dir" RWX_NB_NODE_IP="$nodeip" python3 - <<'PY'
+          import os,uuid,secrets,json,urllib.request,time
+          from pathlib import Path
+          import ops_netbird_setup as n
+          import ops_bridge as b
+          root=Path(os.environ["RWX_NB_FIX_DIR"]); nodeip=os.environ["RWX_NB_NODE_IP"]
+          origin="https://nb-qual.test"; node="7e234a94-c8f5-4e16-b25b-698d4ffe8b66"
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def api(path,body=None,token=None):
+              headers={"Content-Type":"application/json"}
+              if token:headers["Authorization"]="Token "+token
+              req=urllib.request.Request(origin+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+              with opener.open(req,timeout=12) as r:return json.load(r)
+          tok=api("/api/setup",{"email":"rwx-qual@example.test","name":"Qualification","password":secrets.token_urlsafe(32),"create_pat":True,"pat_expire_in":1})["personal_access_token"]
+          def setupkey(name):
+              return api("/api/setup-keys",{"name":name,"type":"one-off","expires_in":86400,"auto_groups":[],"usage_limit":1},tok)["key"]
+          l=n.Local()
+          assert n._panel_health(),"actual RC6 backend unhealthy"
+          baseline=n._inspect(l)
+          assert l.run(n._install_script("amd64"),timeout=140)=="INSTALLED"
+          op=uuid.uuid4().hex
+          key=setupkey("panel")
+          assert l.run(n._join_script(key,"rwx-panel",origin,op),timeout=65)=="JOIN_SUBMITTED"
+          local=n._wait_join(l,origin)
+          assert n._same_routes(local,baseline)
+          l.run(n._finish_join_script(op),timeout=15)
+          b.RR_DIR=root/"rr";n.nb.RR_DIR=root/"rr";n.STATE_DIR=root/"state"
+          assert b.public_ip(nodeip) is None
+          try:n.management_url(origin)
+          except Exception:pass
+          else:raise AssertionError("private origin accepted by stable")
+          # Only fixture-specific substitutions: permit known private lab IP and
+          # reserved hostname and supply one synthetic panel node DTO. Exact SSH,
+          # installation, join, health and probe code is NOT mocked or modified.
+          _public=b.public_ip; b.public_ip=lambda x: x if x==nodeip else _public(x)
+          _mgmt=n.management_url; n.management_url=lambda x: origin if x==origin else _mgmt(x)
+          n.JOIN_RELEASE_VERIFIED=True
+          class FixturePanel:
+              def node(self, ident):
+                  assert ident==node
+                  return {"uuid":node,"name":"rwx-peer","address":nodeip,"port":2222,"proxyUrl":None}
+          p=FixturePanel()
+          spec=n.parse_plan({"includePanel":False,"nodeUuids":[node],"join":True,"managementUrl":origin})
+          plan=n._plan(p,spec)
+          assert plan["applyEnabled"] and plan["targets"][0]["needsKey"] and plan["targets"][0]["install"]
+          key2=setupkey("node")
+          result=n._apply(p,plan["planId"],{node:key2})
+          row=result["results"][0]
+          print("RESULT_STATE",result["state"],row["state"],"PANEL_HEALTH",row.get("panelHealthy"),"ROUTE_DNS",row.get("routeDnsPreserved"),"PUBLIC_PATH",row.get("publicPathPreserved"))
+          print("PATH_STATUS",row.get("paths",{}))
+          assert result["state"]=="completed" and row["state"] in ("connected","connected_overlay_blocked") and row["managementConnected"] and row["signalConnected"]
+          assert row["routeDnsPreserved"] and row["panelHealthy"] and row["publicPathPreserved"]
+          peers=api("/api/peers",token=tok)
+          assert {local["overlayAddress"],row["overlayAddress"]} <= {x.get("ip") for x in peers}
+          journal=(n.STATE_DIR/(plan["planId"]+".json")).read_text()
+          assert key2 not in journal and key not in journal
+          print("ACTUAL_REMOTE_ENROLMENT_PLAN_APPLY_PASS")
+          # Probe from actual RC6 Docker container, not merely from host.
+          for _ in range(12):
+              paths=n._check_path({"ipv4":nodeip,"port":2222},row["overlayAddress"])
+              if paths["overlay"]["tcp"]=="reachable":break
+              time.sleep(2)
+          assert paths["public"]["tcp"]=="reachable" and paths["overlay"]["tcp"]=="reachable", "Overlay TCP from container not qualified"
+          assert n._panel_health()
+          print("ACTUAL_TWO_PEER_OVERLAY_AND_PUBLIC_TCP_FROM_RC6_PASS")
+          PY
+          FIXTURE
