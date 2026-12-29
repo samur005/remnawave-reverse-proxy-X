@@ -182,7 +182,20 @@ exit "$rc"
     script=script.replace(cli,' >"$d/cli.out" 2>&1 || {\n'+category+'}\nprintf \'FIXED_JOIN_SUBMITTED',1)
 elif action=="rollback": script=rt.rollback_script(origin,pin,op,paths)
 else:raise SystemExit(2)
+def state_snapshot(root):
+    import hashlib
+    h=hashlib.sha256()
+    for path in sorted(Path(root).rglob('*')):
+        if path.is_file() and not path.is_symlink() and path.stat().st_size<1048576:
+            h.update(str(path.relative_to(root)).encode());h.update(path.read_bytes())
+    return h.digest()
+if action=="join":
+    check_paths=('/etc/netbird','/var/lib/netbird',paths.fixed+'/etc',paths.fixed+'/state')
+    snapshots=[state_snapshot(x) for x in check_paths]
 result=subprocess.run(["/bin/sh","-s"],input=script,text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=90)
+if action=="join":
+    for label,check,previous in zip(('global_etc','global_state','private_etc','private_state'),check_paths,snapshots):
+        print('JOIN_PROFILE_STATE_UNCHANGED',label,state_snapshot(check)==previous)
 print(result.stdout.strip())
 if result.returncode:raise SystemExit(result.returncode)
 PY
