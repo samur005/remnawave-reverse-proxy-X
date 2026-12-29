@@ -27,32 +27,32 @@ class TestDaemon(unittest.TestCase):
         self.assertNotIn("components.autoheal",self.ops.submit("capabilities",{})["result"]["supportedActions"])
         self.assertFalse(self.ops.submit("shell.exec",{})["ok"])
         self.assertFalse(self.ops.submit([], {})["ok"])
-    def test_reverse_cascade_release_gate_fails_closed(self):
+    def test_reverse_cascade_release_gate_is_explicit_and_narrow(self):
         import ops_reverse_cascade as c
-        self.assertEqual(c.SUPPORTED, frozenset())
+        self.assertEqual(c.SUPPORTED, c.ACTIONS)
         supported=self.ops.submit("capabilities",{})["result"]["supportedActions"]
-        for action in c.ACTIONS:
-            self.assertNotIn(action, supported)
-            self.assertFalse(self.ops.submit(action, {}, True)["ok"])
-            with self.assertRaises(ValueError):
-                c.dispatch_registered(action,{})
+        self.assertTrue(c.ACTIONS <= set(supported))
+        self.assertTrue(c.ACTIONS <= d.ASYNC)
+        self.assertTrue(all(d.DELEGATES[a] is c.dispatch_registered for a in c.ACTIONS))
+        self.assertFalse(any(a.startswith(("tunnels.direct.","tunnels.management.")) for a in supported))
+        for action in ("tunnels.cascade.apply","tunnels.cascade.recover"):
+            self.assertIn(action,d.MUTATE)
+            self.assertFalse(self.ops.submit(action, {})["ok"])
+        self.assertFalse(self.ops.submit("tunnels.cascade.shell", {}, True)["ok"])
+        with self.assertRaises(ValueError):
+            c.dispatch_registered("tunnels.cascade.shell", {})
         self.assertTrue(self.ops.pending.empty())
-        self.assertTrue({"tunnels.cascade.apply","tunnels.cascade.recover"} <= d.MUTATE)
-    def test_future_registration_only_in_mock_process(self):
+    def test_registered_reverse_apply_dispatch_requires_confirmation(self):
         import ops_reverse_cascade as c
         action="tunnels.cascade.apply"
         payload={"planId":"a"*32}
-        with patch.object(c,"SUPPORTED",frozenset({action})), \
-             patch.object(c,"dispatch",return_value={"status":"ok"}) as fake, \
-             patch.object(d,"SUPPORTED",d.SUPPORTED|{action}), \
-             patch.dict(d.DELEGATES,{action:c.dispatch_registered}):
+        with patch.object(c,"dispatch",return_value={"status":"ok"}) as fake:
             self.assertFalse(self.ops.submit(action,payload)["ok"])
             fake.assert_not_called()
             job=self.ops.submit(action,payload,True)["result"]["jobId"]
             self.ops.work_one(False)
             self.assertEqual(self.ops.submit("job.status",{"id":job})["result"]["result"],{"status":"ok"})
             fake.assert_called_once_with(action,payload,experimental=True)
-        self.assertFalse(self.ops.submit(action,payload,True)["ok"])
     def test_direct_cascade_gate_and_explicit_confirmation(self):
         import ops_direct_cascade as c
         action="tunnels.direct.apply"; payload={"planId":"a"*32}
