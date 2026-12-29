@@ -17,7 +17,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git diff --name-only ebdabea8053ae8a7c2ce6f35bfe8c40e24f161aa HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
+          test "$(git diff --name-only f3ba0c2552c7ed81afe1cae218419be0643e3106 HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
           python3 -m py_compile src/modules/ops_netbird_fixed_runtime.py src/modules/ops_netbird_setup.py
           bash -n qualification/netbird-fixed-runtime/lifecycle.sh
           python3 -m unittest discover -s tests -p '*netbird*_test.py'
