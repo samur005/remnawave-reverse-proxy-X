@@ -25,8 +25,13 @@ import ops_bridge as b
 import ops_components as components
 
 ACTIONS=frozenset({'certificates.catalog','certificates.plan','certificates.apply','certificates.recover'})
-# Enable in a separately qualified release only; actual ACME never runs in tests.
-SUPPORTED=frozenset()
+# Real ACME qualification exercises Certbot HTTP-01 standalone/webroot,
+# separate staging and production-like CAs, and directory-mounted Nginx
+# reload/rollback. DNS-01 plugins, wildcard and file-bound restart are not
+# released. Registered dispatch enforces the qualified subset on every plan,
+# apply and recovery; experimental dispatch remains available to test guards.
+QUALIFIED_METHODS=frozenset({'standalone','webroot'})
+SUPPORTED=ACTIONS
 STATE_DIR=Path('/var/lib/remnawave-maintenance/certificates')
 LE_ROOT=Path('/etc/letsencrypt')
 PROD='https://acme-v02.api.letsencrypt.org/directory'
@@ -127,7 +132,15 @@ def renewal_parameters(path,root,credential_roots,webroot_roots):
             require(v in OWNED_HOOKS,"У сертификата нестандартный hook: веб-операция отключена.");hooks.append(line)
         elif k in ('no_directory_hooks','run_deploy_hooks'):
             require(v.lower() in ('true','false'),"Некорректная настройка hook.");hooks.append(line)
-        require(k not in {'manual_auth_hook','manual_cleanup_hook','config_dir','work_dir','logs_dir','eab_hmac_key','eab_kid','http01_port','http01_address','tls_sni_01_port'},"У сертификата нестандартный параметр ACME.")
+        # Certbot persists explicit --config-dir/--work-dir/--logs-dir and
+        # --http-01-port even when equal to its defaults (renewal.CONFIG_ITEMS).
+        # Accept only the exact directories and standard port the wizard uses.
+        # Custom bind addresses, ports, hooks and ACME parameters stay fail-closed.
+        canonical={'config_dir':str(root),'work_dir':'/var/lib/letsencrypt','logs_dir':'/var/log/letsencrypt','http01_port':'80'}
+        if k in canonical:
+            require(v==canonical[k],"Нестандартный путь или порт ACME: требуется штатный CLI.")
+        else:
+            require(k not in {'manual_auth_hook','manual_cleanup_hook','eab_hmac_key','eab_kid','http01_address','tls_sni_01_port'},"У сертификата нестандартный параметр ACME.")
     expected={'archive_dir':str(root/'archive'/path.stem),**{item:str(root/'live'/path.stem/(item+'.pem')) for item in PEMS}}
     require(all(values.get(k)==v for k,v in expected.items()),"Renewal-конфиг указывает на другой или нестандартный lineage.")
     require(values.get('server',PROD)==PROD,"Поддерживается только штатный Let's Encrypt production.")
@@ -398,12 +411,32 @@ def apply(host,spec,snap,job,ident):
         return {'status':'error','operationId':ident,'stage':data['stage'],'rollback':'complete' if rolled else 'manual_required','message':str(exc) if isinstance(exc,Error) else 'Операция сертификата не подтверждена.'}
 
 
+def require_qualified_snapshot(snap):
+    require(isinstance(snap,dict) and isinstance(snap.get('method'),dict) and snap['method'].get('method') in QUALIFIED_METHODS,
+            "DNS-01/Wildcard пока доступны только через штатный CLI.")
+    domains=snap.get('domains')
+    require(isinstance(domains,list) and bool(domains) and all(isinstance(v,str) and not v.startswith('*.') for v in domains),
+            "Wildcard пока доступны только через штатный CLI.")
+    consumers=snap.get('consumers')
+    require(isinstance(consumers,list) and all(isinstance(v,dict) and v.get('restart') is False for v in consumers),
+            "Прямой mount файла сертификата требует перезапуска ingress; используйте штатный CLI.")
+
+
+def qualified_catalog(value):
+    rows=[]
+    for row in value['lineages']:
+        if row.get('eligible') and row.get('method') not in QUALIFIED_METHODS:
+            rows.append({**row,'eligible':False,'reason':'DNS-01 пока доступен только через штатный CLI.'})
+        else:rows.append(row)
+    return {**value,'lineages':rows,'sources':[source for source in value['sources'] if source.get('method') in QUALIFIED_METHODS]}
+
+
 def dispatch_registered(action,payload):
-    if action not in SUPPORTED:raise ValueError('Certificate wizard is not released')
-    return dispatch(action,payload,experimental=True)
+    if action not in SUPPORTED:raise ValueError('Certificate wizard action is not released')
+    return dispatch(action,payload,experimental=True,qualified_only=True)
 
 
-def dispatch(action,payload,*,directory=STATE_DIR,host_factory=Host,experimental=False):
+def dispatch(action,payload,*,directory=STATE_DIR,host_factory=Host,experimental=False,qualified_only=False):
     if not experimental or action not in ACTIONS or not isinstance(payload,dict):raise ValueError('Invalid certificate wizard request')
     directory=Path(directory);private_directory(directory);fd=os.open(directory/'.lock',os.O_CREAT|os.O_NOFOLLOW|os.O_RDWR,0o600)
     try:
@@ -414,22 +447,29 @@ def dispatch(action,payload,*,directory=STATE_DIR,host_factory=Host,experimental
             if record.get('status') in ('applying','rollback_failed'):jobs.append({'operationId':record['id'],'stage':record['stage'],'status':record['status'],'name':record['snapshot']['name']})
         if action=='certificates.catalog':
             if payload:raise ValueError('Invalid catalog payload')
-            return {**host.catalog(),'pendingOperations':jobs}
+            catalog=host.catalog()
+            if qualified_only:catalog=qualified_catalog(catalog)
+            return {**catalog,'pendingOperations':jobs}
         if action=='certificates.recover':
             if set(payload)!={'operationId'} or not isinstance(payload['operationId'],str) or not ID.fullmatch(payload['operationId']):raise ValueError('Invalid recovery ID')
             ident=payload['operationId'];require(any(j['operationId']==ident for j in jobs),"Нет незавершённой операции.");job=directory/('job-'+ident);record=json.loads(b.read_private(job/'operation.json'))
+            if qualified_only:require_qualified_snapshot(record['snapshot'])
             rolled=rollback(host,record,job);record['status']='rolled_back' if rolled else 'rollback_failed';b.write_state(job/'operation.json',record)
             return {'status':'ok' if rolled else 'error','operationId':ident,'rollback':record['status']}
         require(not jobs,"Сначала восстановите незавершённую операцию сертификата.")
         if action=='certificates.plan':
-            spec=validate_spec(payload);snap=snapshot(host,spec);ident=uuid.uuid4().hex
+            spec=validate_spec(payload);snap=snapshot(host,spec)
+            if qualified_only:require_qualified_snapshot(snap)
+            ident=uuid.uuid4().hex
             for p in directory.glob('plan-*.json'):
                 if p.stat().st_mtime<time.time()-600:p.unlink(missing_ok=True)
             b.write_state(directory/('plan-'+ident+'.json'),{'id':ident,'spec':spec,'digest':b.digest(snap),'createdAt':time.time()});return public_plan(snap,ident)
         if set(payload)!={'planId'} or not isinstance(payload['planId'],str) or not ID.fullmatch(payload['planId']):raise ValueError('Invalid apply ID')
         ident=payload['planId'];path=directory/('plan-'+ident+'.json');raw=b.read_private(path);require(raw,"Сначала выполните проверку.");plan=json.loads(raw);path.unlink()
         require(plan['id']==ident and 0<=time.time()-plan['createdAt']<=300,"Срок проверки истёк.")
-        spec=validate_spec(plan['spec']);snap=snapshot(host,spec);require(b.digest(snap)==plan['digest'],"Параметры изменились; повторите проверку.")
+        spec=validate_spec(plan['spec']);snap=snapshot(host,spec)
+        if qualified_only:require_qualified_snapshot(snap)
+        require(b.digest(snap)==plan['digest'],"Параметры изменились; повторите проверку.")
         job=directory/('job-'+ident);job.mkdir(mode=0o700);return apply(host,spec,snap,job,ident)
     except (Error,OSError,ValueError,UnicodeError) as exc:return {'status':'error','message':str(exc) if isinstance(exc,Error) else 'Некорректная операция сертификата.','rollback':'not_needed'}
     finally:os.close(fd)

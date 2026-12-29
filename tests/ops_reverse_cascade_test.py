@@ -82,7 +82,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.rem.services);self.assertFalse(self.rem.rules)
         return self.call("apply",{"planId":p["planId"]})
     def test_feature_gate(self):
-        self.assertFalse(c.SUPPORTED)
+        self.assertEqual(c.SUPPORTED,c.ACTIONS)
         with self.assertRaises(ValueError):c.dispatch("tunnels.cascade.catalog",{})
     def test_strict_input(self):
         for v in ({"mode":"direct"},{"bridgePort":9443},{"clientPort":2222},{"sshPort":9443},{"tunnelPort":9443},{"sshPort":"1234"},{"entryUuid":X},{"cmd":"not allowed"}):

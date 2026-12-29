@@ -46,16 +46,63 @@ class Tests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory();self.dir=Path(self.tmp.name);self.host=Fixture(self.dir);self.host.install(D,[D],1,30);self.state=self.dir/'state'
     def tearDown(self):self.tmp.cleanup()
     def call(self,op,payload):return c.dispatch('certificates.'+op,payload,directory=self.state,host_factory=lambda:self.host,experimental=True)
+    def registered(self,op,payload):
+        real=c.dispatch
+        with patch.object(c,'dispatch',side_effect=lambda action,value,**kwargs:real(action,value,directory=self.state,host_factory=lambda:self.host,**kwargs)):
+            return c.dispatch_registered('certificates.'+op,payload)
     def execute(self,payload):
         plan=self.call('plan',payload);self.assertEqual(plan['status'],'ok',plan);self.assertFalse(self.host.events)
         return plan,self.call('apply',{'planId':plan['planId']})
     def test_strict_gate_and_schema(self):
-        self.assertFalse(c.SUPPORTED)
-        with self.assertRaises(ValueError):c.dispatch_registered('certificates.catalog',{})
+        self.assertEqual(c.SUPPORTED,c.ACTIONS)
+        self.assertEqual(c.QUALIFIED_METHODS,frozenset({'standalone','webroot'}))
+        with self.assertRaises(ValueError):c.dispatch_registered('certificates.unknown',{})
         for patch_ in ({'domain':'http://example.com'},{'domain':'127.0.0.1'},{'domain':'../bad'},{'domain':'evil.local'},{'source':'/tmp/key'},{'wildcard':True},{'cmd':'bad'}):
             with self.assertRaises((ValueError,c.Error)):c.validate_spec({**ISSUE,**patch_})
         for bad in ({'name':'../bad'},{'force':'true'},{'other':'x'}):
             with self.assertRaises((ValueError,c.Error)):c.validate_spec({**RENEW,**bad})
+    def test_registered_http_scope_and_unqualified_dns(self):
+        import ops_daemon as d
+        self.assertTrue(c.ACTIONS <= d.SUPPORTED)
+        self.assertTrue({'certificates.apply','certificates.recover'} <= d.MUTATE)
+        self.assertTrue(all(d.DELEGATES[action]==c.dispatch_registered for action in c.ACTIONS))
+        source={'method':'dns-cloudflare','hooks':[],'credential':'/root/.secrets/certbot/cloudflare.ini','credentialDigest':'fixture','digest':'fixture'}
+        with patch.object(self.host,'method',return_value=source):
+            catalog=self.registered('catalog',{})
+            self.assertFalse(catalog['lineages'][0]['eligible'])
+            self.assertEqual(catalog['sources'],[])
+            self.assertEqual(self.registered('plan',RENEW)['status'],'error')
+            self.assertEqual(self.registered('plan',{'kind':'issue','domain':NEW,'source':D,'wildcard':True})['status'],'error')
+        self.assertFalse(self.host.events)
+        plan=self.registered('plan',RENEW);self.assertEqual(plan['status'],'ok',plan)
+        result=self.registered('apply',{'planId':plan['planId']})
+        self.assertEqual(result['status'],'ok',result)
+        self.assertTrue(result['stagingVerified'])
+    def test_registered_file_bound_restart_and_apply_drift_refused(self):
+        mount={'id':'a'*64,'path':'/cert.pem','restart':True}
+        self.host.consumers=[mount]
+        self.assertEqual(self.registered('plan',RENEW)['status'],'error')
+        self.host.consumers=[]
+        plan=self.registered('plan',RENEW);self.assertEqual(plan['status'],'ok',plan)
+        self.host.consumers=[mount]
+        self.assertEqual(self.registered('apply',{'planId':plan['planId']})['status'],'error')
+        self.assertFalse(self.host.events)
+    def test_registered_recovery_of_unqualified_operation_refused(self):
+        ident='a'*32
+        self.state.mkdir(mode=0o700)
+        c.b.write_state(self.state/('job-'+ident)/'operation.json',{'id':ident,'status':'rollback_failed','stage':'production','snapshot':{'name':D,'domains':[D],'method':{'method':'dns-cloudflare'},'consumers':[]}})
+        result=self.registered('recover',{'operationId':ident})
+        self.assertEqual(result['status'],'error',result)
+        self.assertFalse(self.host.events)
+    def test_real_renewal_generated_runtime_fields_canonical_only(self):
+        f=self.host.config(D);old=f.read_text()
+        canonical={'config_dir':str(self.host.root),'work_dir':'/var/lib/letsencrypt','logs_dir':'/var/log/letsencrypt','http01_port':'80'}
+        def write(values):f.write_text(old+''.join(f'{k} = {v}\n' for k,v in values.items()))
+        write(canonical);self.assertEqual(self.host.method(D)['method'],'standalone')
+        for key,value in [('config_dir','/tmp/untrusted'),('work_dir','/tmp/untrusted'),('logs_dir','/tmp/untrusted'),('http01_port','5002'),('http01_port','080'),('http01_address','127.0.0.1')]:
+            write({**canonical,key:value})
+            with self.assertRaises(c.Error):self.host.method(D)
+        f.write_text(old);self.assertEqual(self.host.method(D)['method'],'standalone')
     def test_real_openssl_lineage_and_bad_key(self):
         info=self.host.lineage(D);self.assertEqual(info['domains'],[D]);self.host.verify_fresh(D)
         k=self.host.root/'archive'/D/'privkey1.pem';k.write_bytes(self.host.ca_key.read_bytes())

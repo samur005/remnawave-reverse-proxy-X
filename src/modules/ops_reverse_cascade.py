@@ -24,7 +24,7 @@ import ops_bridge as b
 ACTIONS = frozenset({"tunnels.cascade.catalog", "tunnels.cascade.plan",
                      "tunnels.cascade.apply", "tunnels.cascade.status",
                      "tunnels.cascade.recover"})
-SUPPORTED = frozenset()
+SUPPORTED = ACTIONS
 STATE_DIR = Path("/var/lib/remnawave-maintenance/cascades")
 PLAN_TTL = 300
 SPEC_KEYS = frozenset({"entryUuid", "exitUuid", "sourceHostUuid", "clientPort",
