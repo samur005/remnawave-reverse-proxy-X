@@ -1,0 +1,38 @@
+name: Isolated actual Node-X RFC1918 reverse SSH management proof
+on:
+  push:
+    branches: [candidate/management-reserve-ssh-rfc1918-lab]
+    paths: ['.github/workflows/management-reserve-real.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact backend source and dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend="$RUNNER_TEMP/backend-rwx"
+          git init "$backend"
+          git -C "$backend" remote add origin https://github.com/samur005/backend-X.git
+          git -C "$backend" fetch --depth=1 origin 67b15696e1417480751fb9022c6a138e5fdb2c42
+          git -C "$backend" checkout --detach FETCH_HEAD
+          test "$(git -C "$backend" rev-parse HEAD)" = 67b15696e1417480751fb9022c6a138e5fdb2c42
+          cd "$backend"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund tsx@4.20.6
+      - name: Qualify actual Node-X health via exact diagnostic layer
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile experiments/management_reserve/broker_rfc1918.py
+          bash -n experiments/management_reserve/real_node_fixture.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server openssh-client iproute2 nftables openssl jq
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash experiments/management_reserve/real_node_fixture.sh "$RUNNER_TEMP/backend-rwx" | tee "$RUNNER_TEMP/rwx-management-real.log"
+          grep -Fx REAL_NODE_X_RFC1918_READONLY_COMMISSIONING_PREREQUISITE_PASS "$RUNNER_TEMP/rwx-management-real.log"
