@@ -1,0 +1,57 @@
+name: Qualify RC6 reverse cascade release gates and real transport boundary
+on:
+  push:
+    branches: [qualification/v63-reverse-transport-20261229]
+    paths: ['.github/workflows/qualify-v63-reverse-transport.yml','tests/qualification_reverse_transport_fixture.py','tests/qualification_reverse_transport_fixture.cjs']
+permissions:
+  contents: read
+jobs:
+  reverse-transport:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/v63-reverse-transport-20261229'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Exact release source, existing rollback and gate test suite
+      run: |
+        set -euo pipefail
+        git merge-base --is-ancestor 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD
+        test "$(git diff --name-only 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD | sort)" = "$(printf '%s\n' .github/workflows/qualify-v63-reverse-transport.yml tests/qualification_reverse_transport_fixture.py tests/qualification_reverse_transport_fixture.cjs | sort)"
+        echo "fa1001a2b28f2d4a1cd593621ca2f0239b5bf655bac400707519fd31155e6172  src/modules/ops_reverse_cascade.py" | sha256sum -c -
+        echo "3645ed631264c87c0625b1aa26e8b5cda307183d3d772560901bc91261122687  src/modules/ops_bridge.py" | sha256sum -c -
+        python3 -m unittest discover -s tests -p 'ops_*test.py'
+    - name: Candidate-only exact two literal gate changes and real socket transport
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/rwx-transport-host/src"
+        cp -a src/modules "$RUNNER_TEMP/rwx-transport-host/src/"
+        cp -a tests "$RUNNER_TEMP/rwx-transport-host/"
+        git clone --quiet --no-checkout https://github.com/samur005/backend-X.git "$RUNNER_TEMP/rwx-transport-backend"
+        git -C "$RUNNER_TEMP/rwx-transport-backend" checkout --detach 340fd198d1a36a721abc24919c951b1e6ee5ccae
+        test "$(git -C "$RUNNER_TEMP/rwx-transport-backend" rev-parse HEAD)" = 340fd198d1a36a721abc24919c951b1e6ee5ccae
+        npm install --prefix "$RUNNER_TEMP/rwx-transport-deps" --no-audit --no-fund --ignore-scripts typescript@5.9.3
+        python3 - <<'PY'
+        from pathlib import Path
+        import os
+        base=Path(os.environ['RUNNER_TEMP'])
+        p=base/'rwx-transport-host/src/modules/ops_reverse_cascade.py';text=p.read_text()
+        old='SUPPORTED = frozenset()';new='SUPPORTED = ACTIONS'
+        assert text.count(old)==1;p.write_text(text.replace(old,new))
+        p=base/'rwx-transport-backend/src/modules/maintenance/tunnels.contract.ts';text=p.read_text()
+        old='export const CASCADE_RELEASE_VERIFIED = false';new='export const CASCADE_RELEASE_VERIFIED = true'
+        assert text.count(old)==1;p.write_text(text.replace(old,new))
+        PY
+        test "$(git -C "$RUNNER_TEMP/rwx-transport-backend" diff --name-only)" = src/modules/maintenance/tunnels.contract.ts
+        diff -u src/modules/ops_reverse_cascade.py "$RUNNER_TEMP/rwx-transport-host/src/modules/ops_reverse_cascade.py" || test "$?" = 1
+        git -C "$RUNNER_TEMP/rwx-transport-backend" diff -- src/modules/maintenance/tunnels.contract.ts
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/qualification_reverse_transport_fixture.py "$RUNNER_TEMP/rwx-transport-host" > "$RUNNER_TEMP/rwx-transport-fixture.log" 2>&1 &
+        pid=$!
+        trap 'sudo kill "$pid" 2>/dev/null || true; tail -30 "$RUNNER_TEMP/rwx-transport-fixture.log"' EXIT
+        for n in {1..80}; do if sudo test -S /run/remnawave-maintenance/ops.sock; then break; fi; kill -0 "$pid"; sleep .25; done
+        sudo test -S /run/remnawave-maintenance/ops.sock
+        sudo env NODE_PATH="$RUNNER_TEMP/rwx-transport-deps/node_modules" "$(command -v node)" tests/qualification_reverse_transport_fixture.cjs "$RUNNER_TEMP/rwx-transport-backend"
+        grep -Fx ACTUAL_HOST_DISPATCH_APPLY_SYNTHETIC_STATE_VERIFIED "$RUNNER_TEMP/rwx-transport-fixture.log"
+        echo V63_REVERSE_GATE_QUALIFICATION_SOCKET_OK
