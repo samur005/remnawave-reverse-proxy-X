@@ -41,3 +41,5 @@ jobs:
 # Bounded data fixture diagnostic retry; no product code changes.
 
 # Xray finalrule preserved with isolated explicit origin route.
+
+# Explicit origin readiness before any fixture data probe.
