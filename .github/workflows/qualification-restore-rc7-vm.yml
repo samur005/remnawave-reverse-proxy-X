@@ -1,0 +1,25 @@
+name: Exact RC7 real hard reboot restore lab (no release)
+on:
+  push:
+    branches: [qualification/restore-rc7]
+    paths: ['.github/workflows/qualification-restore-rc7-vm.yml']
+permissions:
+  contents: read
+jobs:
+  vm-hard-power:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/restore-rc7'
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [precommit, postcommit]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          bash -n tests/restore_http_fixture/run.sh tests/restore_http_fixture/vm_runner.sh
+          python3 -m py_compile tests/restore_http_fixture/test_http_restore.py tests/restore_http_fixture/vm_recover.py
+          bash tests/restore_http_fixture/vm_runner.sh "${{ matrix.phase }}"
