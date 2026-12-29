@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
       - run: |
           set -euo pipefail
-          test "$(git diff --name-only b5694c1892367243639b8e1f42d479111d561fcb HEAD)" = ".github/workflows/test-v63-netbird-origin-guard.yml"
+          test "$(git diff --name-only c7b4f4f08011fb9f392df4adb0ab637666707a7a HEAD)" = ".github/workflows/test-v63-netbird-origin-guard.yml"
           python3 -m unittest discover -s tests -p 'ops_netbird_setup_test.py' -v
           python3 -m unittest discover -s tests -p 'ops_*test.py'
           PYTHONPATH=src/modules python3 - <<'PY'
