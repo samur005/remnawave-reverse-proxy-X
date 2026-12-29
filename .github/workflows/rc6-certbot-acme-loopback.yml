@@ -2,7 +2,12 @@ name: RC6 certificate ACME loopback qualification
 on:
   push:
     branches: [test/rc6-certbot-acme-loopback]
-    paths: ['.github/workflows/rc6-certbot-acme-loopback.yml']
+    paths:
+      - '.github/workflows/rc6-certbot-acme-loopback.yml'
+      - 'src/modules/ops_certificates.py'
+      - 'src/modules/edition.sh'
+      - 'tests/ops_certificates_test.py'
+      - 'tests/ops_certificates_daemon_test.py'
 permissions:
   contents: read
 jobs:
