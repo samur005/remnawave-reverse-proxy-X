@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-route-gate-hotfix"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc6-lock"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,15 +16,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:6a20481ea453229920d9d73b5f143cf542a94a052341d3c4495fe67168e6c7e9"
-RWX_BACKEND_CONFIG="sha256:e8ffb6842d1393dea00b98abfb1150a77529064f602e7817123a0b578e6422f2"
-RWX_BACKEND_SHA="2afd5689b1be269531e6bf2450cf97f8ad7d75d24fd2c80297cced9f31b960ff"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-route-gate-hotfix/image-3.4.11-x.37-v62-route-gate-hotfix-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:ffd7aa4399b523bb5272777845616dd6d12f43329399df625169b6d8ff1c7258"
+RWX_BACKEND_CONFIG="sha256:3549de50acf410cd436bafa1afbc0338b16642698c464af92a243750025c4ebc"
+RWX_BACKEND_SHA="5436864c829320c293d37c304660c87e48c7c5dfdd05c27037c5a16c453fce13"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc6-lock/image-3.4.11-x.37-v63-rc6-lock-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="8ed101d9dc7abd502747ded63259cc443b48c1e3"
+RWX_MAINTENANCE_COMMIT="7acfeb7bb4fa8280181b3e4ce1285c76ff596170"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -54,8 +54,8 @@ rwx_install_verified_maintenance() (
     work=$(mktemp -d) || return 1
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
-d93ef6da0090205c53a623b6e36cb386f1feba096678b7aed09b653f60e9dca3  ops-install.sh
-6cdd061ca4f83734c97ad9708a86f98861d2b8b7b8744cf6f434c2f63fe2a398  ops_daemon.py
+976ded9353940609ba8ebde97d2aea0efe27be4f9e199d2446484c7844546df7  ops-install.sh
+a55c906dab93f359ba8803dcccb363e12db1cdab4b0577c1c1a27af2192c0ca3  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
@@ -84,6 +84,9 @@ cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_ca
 7cefb47944fdec7067b50d897b41fdfd666db4c0d8bbf942741d01dcadf36c2b  ops_restore_seed_guard.py
 131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029  ops_orion_index.html
 ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
+7a6384925f8578f8272af62f28286c77270dc489582951b3b68be78f87080ff7  ops_direct_cascade.py
+7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02  ops_netbird_setup.py
+c505d0bc1ecc1bdc5779092ad65edc849a12603ab99fddb2696403461037eb6e  ops_certificates.py
 RWX_MANIFEST
     # Reinstall preflight and actual installation can invoke this twice.
     # Reuse only a byte-exact installed service plus healthy local socket.
