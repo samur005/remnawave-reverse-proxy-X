@@ -1,0 +1,45 @@
+name: Qualify direct cascade ordinary-member readiness candidate
+on:
+  push:
+    branches: [qualification/v63-direct-ordinary-candidate-20261229]
+    paths: ['.github/workflows/qualify-v63-direct-ordinary-candidate.yml','tests/qualification_direct_cascade_fixture.py','tests/qualification_direct_cascade_fixture.sh']
+permissions:
+  contents: read
+jobs:
+  direct-candidate:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/v63-direct-ordinary-candidate-20261229'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Exact candidate source and host regression
+      run: |
+        set -euo pipefail
+        test -f tests/qualification_direct_cascade_fixture.py
+        mkdir -p "$RUNNER_TEMP/rwx-direct-candidate"
+        cp tests/qualification_direct_cascade_fixture.{py,sh} "$RUNNER_TEMP/rwx-direct-candidate/"
+        git fetch --no-tags origin refs/heads/candidate/v63-direct-ordinary-readiness-20261229
+        git checkout --detach c3ee872b4fd8f179fea8f44251ba139ed8324c90
+        test "$(git rev-parse HEAD)" = c3ee872b4fd8f179fea8f44251ba139ed8324c90
+        test "$(git rev-parse HEAD^)" = 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d
+        test "$(git diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' src/modules/edition.sh src/modules/ops_direct_cascade.py tests/ops_direct_cascade_test.py | sort)"
+        echo "3fa71be35254ee1d2c9cbde7f81a01629ffb1bf91b1c3891d46f1be68b571ba1  src/modules/ops_direct_cascade.py" | sha256sum -c -
+        grep -Fx '3fa71be35254ee1d2c9cbde7f81a01629ffb1bf91b1c3891d46f1be68b571ba1  ops_direct_cascade.py' src/modules/edition.sh
+        python3 -m unittest discover -s tests -p 'ops_*test.py'
+        cp "$RUNNER_TEMP/rwx-direct-candidate/"qualification_direct_cascade_fixture.{py,sh} tests/
+        bash -n tests/qualification_direct_cascade_fixture.sh
+        python3 -m py_compile tests/qualification_direct_cascade_fixture.py
+    - name: Actual candidate direct cascade with ordinary existing-member publication and rollback
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        from pathlib import Path
+        p=Path('tests/release_fresh_smoke.sh');s=p.read_text()
+        marker='echo V62_RELEASE_INSTALLER_FRESH_SMOKE_OK'
+        assert s.count(marker)==1
+        Path('tests/.qualify-direct-panel-fixture.sh').write_text(s.replace(marker,'bash "$here/tests/qualification_direct_cascade_fixture.sh"\n'+marker))
+        PY
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/.qualify-direct-panel-fixture.sh
