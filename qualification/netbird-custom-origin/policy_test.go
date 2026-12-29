@@ -20,6 +20,8 @@ func TestRWXFixedPolicy(t *testing.T){
     c:=valid();c.Signal.Protocol=mgm.HostConfig_HTTP;if e:=p.ValidateConfig(c,true);e==nil{t.Fatal("accepted insecure signal")}
     c=valid();c.Relay.Urls=append(c.Relay.Urls,"rels://169.254.169.254:443");if e:=p.ValidateConfig(c,false);e==nil{t.Fatal("accepted malicious relay update")}
     c=valid();c.Stuns=[]*mgm.HostConfig{{Uri:"stun:169.254.169.254:3478"}};if e:=p.ValidateConfig(c,true);e==nil{t.Fatal("accepted STUN")}
+    c=valid();c.Stuns=[]*mgm.HostConfig{{Uri:"stun:"+p.Host()+":3478",Protocol:mgm.HostConfig_UDP}};safe,e:=p.SanitizeConfig(c,true);if e!=nil||len(safe.GetStuns())!=0||len(c.GetStuns())!=1{t.Fatal("stock local STUN was not safely stripped",e)}
+    c=valid();c.Stuns=[]*mgm.HostConfig{{Uri:"stun:169.254.169.254:3478"}};if _,e:=p.SanitizeConfig(c,false);e==nil{t.Fatal("accepted foreign STUN in sanitizer")}
     c=valid();c.Turns=[]*mgm.ProtectedHostConfig{{HostConfig:&mgm.HostConfig{Uri:"turn:127.0.0.1"}}};if e:=p.ValidateConfig(c,false);e==nil{t.Fatal("accepted TURN update")}
     c=valid();c.Flow=&mgm.FlowConfig{Url:"https://127.0.0.1",Enabled:true};if e:=p.ValidateConfig(c,false);e==nil{t.Fatal("accepted flow endpoint")}
     c=valid();c.Metrics=&mgm.MetricsConfig{Enabled:true};if e:=p.ValidateConfig(c,false);e==nil{t.Fatal("accepted telemetry")}
