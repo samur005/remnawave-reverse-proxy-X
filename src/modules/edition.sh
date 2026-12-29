@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="7acfeb7bb4fa8280181b3e4ce1285c76ff596170"
+RWX_MAINTENANCE_COMMIT="c3ee872b4fd8f179fea8f44251ba139ed8324c90"
 
 rwx_load_verified_image() (
     set -euo pipefail
