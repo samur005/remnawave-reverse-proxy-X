@@ -1,0 +1,84 @@
+name: Qualify in-place RC7 maintenance upgrade with live narrow-lock fixture
+on:
+  push:
+    branches: [test/rc7-maintenance-upgrade]
+    paths: ['.github/workflows/rc7-maintenance-upgrade.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/test/rc7-maintenance-upgrade'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only 33def37419d8ec02bd4c3f1ebe27e3528cab0485 HEAD)" = '.github/workflows/rc7-maintenance-upgrade.yml'
+          sha256sum src/modules/edition.sh
+          git show 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d:src/modules/edition.sh > "$RUNNER_TEMP/old-edition.sh"
+          grep -Fq '7acfeb7bb4fa8280181b3e4ce1285c76ff596170' "$RUNNER_TEMP/old-edition.sh"
+          grep -Fq '3.4.11-x.37-v63-rc6-lock' "$RUNNER_TEMP/old-edition.sh"
+          sed -i 's/7acfeb7bb4fa8280181b3e4ce1285c76ff596170/33def37419d8ec02bd4c3f1ebe27e3528cab0485/' src/modules/edition.sh
+          grep -Fq '33def37419d8ec02bd4c3f1ebe27e3528cab0485' src/modules/edition.sh
+          # Old exact RC6 backend image pins are unchanged. Only source pin for local candidate fixture is substituted.
+          # Runner-only live fixture: install old maintenance then exercise
+          # exact in-place module upgrade, without touching live containers.
+          python3 - "$RUNNER_TEMP/old-edition.sh" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path('tests/release_fresh_smoke.sh')
+          s=p.read_text()
+          needle='echo V62_RELEASE_INSTALLER_FRESH_SMOKE_OK'
+          assert s.count(needle)==1
+          old=sys.argv[1]
+          source_needle='source "$here/src/modules/edition.sh"'
+          assert s.count(source_needle)==1
+          s=s.replace(source_needle, f'source "{old}"')
+          lines=f'''
+          # Baseline of exact RC6 host + RC6 backend, not production.
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/remnawave-maintenance python3 -c 'import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c, ops_reverse_cascade as r, ops_restore_entry as e; assert not getattr(n,"ARM64_INSTALL_RELEASE_VERIFIED",False) and not n.JOIN_RELEASE_VERIFIED and not d.SUPPORTED and not c.SUPPORTED and not r.SUPPORTED and not e.LIVE_RELEASE_VERIFIED'
+          systemctl is-active --quiet remnawave-maintenance.service
+          docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
+          docker compose ps -q | sort > /tmp/maintenance-containers.before
+          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid"; done < /tmp/maintenance-containers.before > /tmp/maintenance-mounts.before
+          docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 GET rwx-fixture-persisted | grep -Fx release-only
+          stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.before
+          stat -c '%u:%a:%F' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket.before
+          openssl rand -hex 16 > /var/lib/remnawave-maintenance/rwx-ci-sentinel
+          chmod 600 /var/lib/remnawave-maintenance/rwx-ci-sentinel
+          sha256sum /var/lib/remnawave-maintenance/rwx-ci-sentinel >/tmp/maintenance-state.before
+          tar --numeric-owner --acls --xattrs -czf /tmp/maintenance-backup.tar.gz /opt/remnawave-maintenance /etc/systemd/system/remnawave-maintenance.service
+          gzip -t /tmp/maintenance-backup.tar.gz
+          source "$here/src/modules/edition.sh"
+          rwx_install_verified_maintenance
+          systemctl is-active --quiet remnawave-maintenance.service
+          docker compose ps -q | sort > /tmp/maintenance-containers.after
+          cmp /tmp/maintenance-containers.before /tmp/maintenance-containers.after
+          while read -r cid; do docker inspect --format '{{{{json .Mounts}}}}' "$cid"; done < /tmp/maintenance-containers.after > /tmp/maintenance-mounts.after
+          cmp /tmp/maintenance-mounts.before /tmp/maintenance-mounts.after
+          docker compose exec -T remnawave-redis valkey-cli -s /var/run/valkey/valkey.sock -n 15 GET rwx-fixture-persisted | grep -Fx release-only
+          stat -c '%u:%a:%i' /run/remnawave-maintenance > /tmp/maintenance-dir.after
+          cmp /tmp/maintenance-dir.before /tmp/maintenance-dir.after
+          stat -c '%u:%a:%F' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket.after
+          cmp /tmp/maintenance-socket.before /tmp/maintenance-socket.after
+          sha256sum -c /tmp/maintenance-state.before
+          curl -fsS http://127.0.0.1:3001/health | jq -e '.status == "ok"'
+          docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/remnawave-maintenance python3 -c 'import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c, ops_reverse_cascade as r, ops_restore_entry as e; assert not e.LIVE_RELEASE_VERIFIED and n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and n.ARM64_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED and not d.SUPPORTED and c.SUPPORTED==c.ACTIONS and r.SUPPORTED==r.ACTIONS'
+          printf '%s  %s\\n' 95dac963b2cd8f75e19edfe86a532fa37384e8594fc53e9df14a669980a58c0c /opt/remnawave-maintenance/ops_certificates.py e378080532fa8bfbc007e913e07cd98c07975a07092d54b9d92943e02dbfb7a7 /opt/remnawave-maintenance/ops_reverse_cascade.py f7bf580954a825facd71005b2b3974ef80e800731ef66583adbc10e448343fc2 /opt/remnawave-maintenance/ops_netbird_setup.py | sha256sum -c -
+          stat -c '%i' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket-inode.after
+          pid=$(systemctl show -p MainPID --value remnawave-maintenance.service)
+          rwx_install_verified_maintenance
+          test "$pid" = "$(systemctl show -p MainPID --value remnawave-maintenance.service)"
+          stat -c '%i' /run/remnawave-maintenance/ops.sock > /tmp/maintenance-socket-inode.repeat
+          cmp /tmp/maintenance-socket-inode.after /tmp/maintenance-socket-inode.repeat
+          sha256sum -c /tmp/maintenance-state.before
+          docker compose exec -T remnawave curl --fail --silent --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health | jq -e '.ok and .result.status == "ok"'
+          echo EXACT_RC7_MAINTENANCE_UPGRADE_AND_IDEMPOTENCE_OK
+          '''
+          p.write_text(s.replace(needle,lines+'\n'+needle))
+          PY
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
