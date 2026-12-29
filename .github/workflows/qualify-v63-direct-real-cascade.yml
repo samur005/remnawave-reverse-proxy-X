@@ -1,0 +1,38 @@
+name: Qualify RC6 direct VLESS cascade in isolated real panel and Node-X lab
+on:
+  push:
+    branches: [qualification/v63-cascade-lab-20261229]
+    paths: ['.github/workflows/qualify-v63-direct-real-cascade.yml', 'tests/qualification_direct_cascade_fixture.py', 'tests/qualification_direct_cascade_fixture.sh']
+permissions:
+  contents: read
+jobs:
+  direct:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/v63-cascade-lab-20261229'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Exact release source and regression tests
+      run: |
+        set -euo pipefail
+        git merge-base --is-ancestor 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD
+        test "$(git diff --name-only 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD | sort)" = "$(printf '%s\n' .github/workflows/qualify-v63-direct-real-cascade.yml tests/qualification_direct_cascade_fixture.py tests/qualification_direct_cascade_fixture.sh | sort)"
+        echo "fa1001a2b28f2d4a1cd593621ca2f0239b5bf655bac400707519fd31155e6172  src/modules/ops_reverse_cascade.py" | sha256sum -c -
+        echo "7a6384925f8578f8272af62f28286c77270dc489582951b3b68be78f87080ff7  src/modules/ops_direct_cascade.py" | sha256sum -c -
+        python3 -m unittest discover -s tests -p 'ops_*test.py'
+        bash -n tests/qualification_direct_cascade_fixture.sh
+        python3 -m py_compile tests/qualification_direct_cascade_fixture.py
+    - name: Actual disposable current RC6 panel and two x.9 Node-X SSH UFW operations
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        from pathlib import Path
+        p=Path('tests/release_fresh_smoke.sh');s=p.read_text()
+        marker='echo V62_RELEASE_INSTALLER_FRESH_SMOKE_OK'
+        assert s.count(marker)==1
+        Path('tests/.qualify-direct-panel-fixture.sh').write_text(s.replace(marker,'bash "$here/tests/qualification_direct_cascade_fixture.sh"\n'+marker))
+        PY
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/.qualify-direct-panel-fixture.sh
