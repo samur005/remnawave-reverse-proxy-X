@@ -17,7 +17,7 @@ jobs:
           fetch-depth: 0
       - run: |
           set -euo pipefail
-          test "$(git diff --name-only 34ec61fd1f10f26058f6f058113833c125c1c014 HEAD)" = ".github/workflows/test-v63-netbird-fixed-origin.yml"
+          test "$(git diff --name-only 94cfbc731abfa3d941de08d8ca7f6066e85c69f4 HEAD)" = ".github/workflows/test-v63-netbird-fixed-origin.yml"
           python3 -m unittest discover -s tests -p 'ops_netbird_fixed_origin_test.py' -v
           python3 -m unittest discover -s tests -p 'ops_*test.py'
           cat > "$RUNNER_TEMP/rwx-fixed-origin-lab.sh" <<'FIXTURE'
@@ -27,7 +27,7 @@ jobs:
           src="$PWD"
           dir=$(mktemp -d /root/rwx-nb-fixed.XXXXXXXX)
           chmod 700 "$dir"
-          cleanup() { systemctl stop netbird >/dev/null 2>&1 || true; docker rm -f rwx-nb-proxy rwx-nb-server >/dev/null 2>&1 || true; [ ! -f "$dir/canary.pid" ] || kill "$(cat "$dir/canary.pid")" 2>/dev/null || true; }
+          cleanup() { systemctl stop netbird >/dev/null 2>&1 || true; docker rm -f rwx-nb-proxy rwx-nb-server >/dev/null 2>&1 || true; [ ! -f "$dir/canary.pid" ] || kill "$(cat "$dir/canary.pid")" 2>/dev/null || true; [ ! -f "$dir/dns.pid" ] || kill "$(cat "$dir/dns.pid")" 2>/dev/null || true; }
           trap cleanup EXIT
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends strace >/dev/null
@@ -89,6 +89,58 @@ jobs:
           docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p 192.0.2.10:3478:3478/udp -e NB_SETUP_PAT_ENABLED=true -v "$dir/config.yaml:/etc/netbird/config.yaml:ro" -v "$dir/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
           for i in $(seq 1 30); do curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null && break; sleep 2; done
           curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          # Authoritative pin-only DNS fixture on the *same* allowed IP.
+          # No forwarding, recursion or external DNS requests; unknown names
+          # answered NXDOMAIN. Exact FQDN A answer only, no AAAA address.
+          cat > "$dir/pin-dns.py" <<'PY'
+          import socket,struct,threading
+          address='192.0.2.10'
+          def response(packet):
+              if len(packet)<17:return b''
+              ident,flags,qd,_,_,_=struct.unpack('!6H',packet[:12])
+              if qd!=1:return b''
+              i=12;labels=[]
+              while i<len(packet):
+                  n=packet[i];i+=1
+                  if n==0:break
+                  if n>63 or i+n>len(packet):return b''
+                  labels.append(packet[i:i+n].lower());i+=n
+              if i+4>len(packet):return b''
+              typ,klass=struct.unpack('!HH',packet[i:i+4]);question=packet[12:i+4]
+              name=b'.'.join(labels)
+              known=name==b'nb-qual.test' and klass==1
+              answer=struct.pack('!HHHIH',0xc00c,1,1,60,4)+socket.inet_aton(address) if known and typ==1 else b''
+              return struct.pack('!6H',ident,0x8400|(flags&0x0100)|(0 if known else 3),1,int(bool(answer)),0,0)+question+answer
+          def udp():
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+                  s.bind((address,53))
+                  while True:
+                      query,peer=s.recvfrom(4096);reply=response(query)
+                      if reply:s.sendto(reply,peer)
+          def readn(s,n):
+              b=b''
+              while len(b)<n:
+                  p=s.recv(n-len(b))
+                  if not p:return b''
+                  b+=p
+              return b
+          threading.Thread(target=udp,daemon=True).start()
+          with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+              s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((address,53));s.listen(10)
+              while True:
+                  conn,_=s.accept()
+                  with conn:
+                      conn.settimeout(2)
+                      try:
+                          head=readn(conn,2)
+                          if len(head)!=2:continue
+                          q=readn(conn,struct.unpack('!H',head)[0]);a=response(q)
+                          if a:conn.sendall(struct.pack('!H',len(a))+a)
+                      except OSError:pass
+          PY
+          python3 "$dir/pin-dns.py" &
+          echo $! > "$dir/dns.pid"
+          sleep 1
           cat > "$dir/canary.py" <<'PY'
           import socket,select,sys
           sockets=[]
@@ -150,6 +202,12 @@ jobs:
           ips={x[4][0] for x in socket.getaddrinfo('nb-qual.test',443,0,socket.SOCK_STREAM)}
           assert ips=={'192.0.2.10'}, ips
           with socket.create_connection(('nb-qual.test',443),timeout=2): pass
+          # Verify the approved DNS endpoint also responds inside the cgroup.
+          import struct
+          q=struct.pack('!6H',7,0x0100,1,0,0,0)+b'\\x07nb-qual\\x04test\\x00'+struct.pack('!HH',1,1)
+          with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+              s.settimeout(2);s.sendto(q,('192.0.2.10',53));reply,_=s.recvfrom(4096)
+              assert reply[-4:]==socket.inet_aton('192.0.2.10')
           for ip in ('127.0.0.2','192.0.2.11'):
               try: s=socket.create_connection((ip,18880),timeout=1)
               except OSError: pass
