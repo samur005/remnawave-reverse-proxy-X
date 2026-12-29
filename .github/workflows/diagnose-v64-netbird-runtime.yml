@@ -19,7 +19,7 @@ jobs:
           import os,pathlib,subprocess,sys,tempfile
           sys.path.insert(0,os.environ['MODULE'])
           import ops_netbird_fixed_runtime as rt
-          p=pathlib.Path(tempfile.mkdtemp(prefix='rwx-assertion.',dir='/run'))
+          p=pathlib.Path(tempfile.mkdtemp(prefix='rwx-assertion.',dir='/root'))
           unit='rwx-runtime-assertion.service'
           unitpath=pathlib.Path('/run/systemd/system')/unit
           dropdir=pathlib.Path('/etc/systemd/system')/(unit+'.d')
@@ -36,6 +36,8 @@ jobs:
               import hashlib
               sha=hashlib.sha256(target.read_bytes()).hexdigest()
               for i in range(3):
+                  if i==2:
+                      drop.write_text(drop.read_text()+'Type=exec\n');run('systemctl','daemon-reload')
                   run('systemctl','restart',unit)
                   for phase in ('immediate','after-delay'):
                       if phase=='after-delay':__import__('time').sleep(1)
@@ -45,7 +47,7 @@ jobs:
                       print('VERIFY_EXIT',i,phase,r.returncode)
                       print(r.stderr)
                       if r.returncode:
-                          print(run('systemctl','show',unit,'-p','MainPID','-p','DropInPaths','-p','IPAddressDeny','-p','IPAddressAllow','-p','ControlGroup').stdout)
+                          print(run('systemctl','show',unit,'-p','MainPID','-p','DropInPaths','-p','IPAddressDeny','-p','IPAddressAllow','-p','ControlGroup','-p','ExecMainStatus','-p','Result').stdout)
               print('DIAGNOSTIC_COMPLETE')
           finally:
               run('systemctl','stop',unit,check=False);drop.unlink(missing_ok=True)
