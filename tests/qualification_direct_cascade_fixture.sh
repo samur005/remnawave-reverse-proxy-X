@@ -87,6 +87,9 @@ for i in 0 1; do
    openssl req -new -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=fixture.example.com -keyout /tmp/decoy/key.pem -out /tmp/decoy/cert.pem >/dev/null 2>&1
    (openssl s_server -accept 127.0.0.1:4443 -cert /tmp/decoy/cert.pem -key /tmp/decoy/key.pem -tls1_3 -alpn h2,http/1.1 -quiet </dev/null >/tmp/decoy.log 2>&1 &)
  '
+ # Disposable fixture's pre-existing entry host admits the peer exit's
+ # baseline test source. Do not add this after snapshots or during apply.
+ if [ "$i" = 0 ]; then docker exec "$name" ufw allow from 11.50.0.12 to any port 14443 proto tcp >/dev/null; fi
  # Nested daemons do not touch network routes: they use host mode relative to
  # each isolated container, and no bridge or iptables management.
  docker exec -d "$name" sh -ec 'exec dockerd --storage-driver=vfs --iptables=false --ip-forward=false --bridge=none --ip-masq=false >/tmp/fixture-dockerd.log 2>&1'

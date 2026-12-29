@@ -90,6 +90,21 @@ def main():
  print('REAL_RC6_PANEL_CURRENT_NODES_MTLS_XRAY_OK',flush=True)
  cat=ok('direct.catalog',d.dispatch('tunnels.direct.catalog',{},experimental=True));assert len(cat['nodes'])==2 and all(n['sourceCount']==1 and n['sshEnrolled'] for n in cat['nodes'])
  old_profiles=[panel.profile(x['uuid']) for x in profiles];old_hosts=[panel.host(x['uuid']) for x in hosts];old_rules=[dx(n,'ufw','status','numbered') for n in names];old_assign=[b.assignment(panel.node(n['uuid'])) for n in nodes]
+ assert any('14443/tcp' in line and '11.50.0.12' in line for line in old_rules[0].splitlines())
+ # This account already existed when the cascade wizard began. Its original
+ # entry host must really work before mutations, not merely appear in API.
+ old_member=panel.user('fixture_direct_subscriber')
+ assert old_member and b.ids(old_member['activeInternalSquads'])==[squad['uuid']]
+ def existing_probe(host,port,expected):
+  current=panel.user('fixture_direct_subscriber')
+  assert current and current['vlessUuid']==old_member['vlessUuid'] and b.ids(current['activeInternalSquads'])==[squad['uuid']]
+  raw=panel.request('GET','subscriptions/by-short-uuid/'+subscriber['shortUuid']+'/raw')
+  outbound=b.user_probe_config(raw,host,addrs[0],port)
+  assert outbound['settings']['vnext'][0]['users'][0]['id']==old_member['vlessUuid']
+  b.Remote(addrs[1],addrs[1]).probe(outbound,expected)
+ b.wait_probe(lambda:existing_probe(hosts[0]['uuid'],14443,addrs[0]),'baseline pre-existing subscriber original direct path not authorized',attempts=6)
+ assert [dx(n,'ufw','status','numbered') for n in names]==old_rules
+ print('ACTUAL_PREEXISTING_SUBSCRIBER_ORIGINAL_HOST_BASELINE_OK',flush=True)
  spec={'entryUuid':nodes[0]['uuid'],'exitUuid':nodes[1]['uuid'],'sourceHostUuid':hosts[0]['uuid'],'exitSourceHostUuid':hosts[1]['uuid'],'clientPort':9443,'bridgePort':18002,'mode':'direct','remark':'Fixture actual direct VLESS','squadUuids':[squad['uuid']]}
  plan=ok('direct.plan',d.dispatch('tunnels.direct.plan',spec,experimental=True))
  assert [panel.profile(x['uuid'])['config'] for x in profiles]==[p['config'] for p in old_profiles]
@@ -164,16 +179,16 @@ def main():
  # A second, genuinely pre-existing ordinary subscriber is independent of
  # product-generated probes. Test the published data path and the original
  # old entry host, using only normal subscription export, no reset.
- existing=panel.user('fixture_direct_subscriber')
- assert b.ids(existing['activeInternalSquads'])==[squad['uuid']]
- def existing_probe(host,port,expected):
-  raw=panel.request('GET','subscriptions/by-short-uuid/'+subscriber['shortUuid']+'/raw')
-  outbound=b.user_probe_config(raw,host,addrs[0],port)
-  assert outbound['settings']['vnext'][0]['users'][0]['id']==existing['vlessUuid']
-  b.Remote(addrs[1],addrs[1]).probe(outbound,expected)
  b.wait_probe(lambda:existing_probe(res['hostUuid'],spec['clientPort'],addrs[1]),'pre-existing subscriber new direct path not authorized',attempts=6)
  print('ACTUAL_PREEXISTING_ORDINARY_SUBSCRIBER_NORMAL_PUBLISHED_CASCADE_OK',flush=True)
  b.wait_probe(lambda:existing_probe(hosts[0]['uuid'],14443,addrs[0]),'pre-existing subscriber original direct path not authorized',attempts=6)
+ # The only allowed new rules are the two operation-owned direct cascade
+ # rules; remove them from the comparison, retain all original rules.
+ for i,n in enumerate(names):
+  before=[line.split(']',1)[-1].strip() for line in old_rules[i].splitlines() if line.lstrip().startswith('[')]
+  after=[line.split(']',1)[-1].strip() for line in dx(n,'ufw','status','numbered').splitlines() if line.lstrip().startswith('[')]
+  before.sort(); unrelated=[line for line in after if ('rwx-bridge-'+res['operationId']) not in line]
+  assert sorted(unrelated)==before
  print('ACTUAL_PREEXISTING_SUBSCRIBER_ORIGINAL_HOST_SURVIVES_OK',flush=True)
  out=ok('direct.status',d.dispatch('tunnels.direct.status',{'operationId':res['operationId']},experimental=True))
  assert out['tunnelHealthy'] and out['hostPublished']
