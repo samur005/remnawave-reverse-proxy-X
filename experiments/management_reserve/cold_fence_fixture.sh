@@ -97,7 +97,7 @@ docker run -d --network "$net" --ip 10.239.31.10 --name "$app" --env-file "$root
 wait_ready(){
  for i in $(seq 1 120); do
    if docker exec "$app" curl -fsS --max-time 3 http://127.0.0.1:3001/health >/dev/null 2>&1 &&
-      docker exec "$app" curl -fsS --max-time 3 -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' http://127.0.0.1:3000/api/auth/status >/dev/null 2>&1; then break; fi
+      docker exec "$app" curl -fsS --max-time 3 -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'X-Remnawave-Client-Type: browser' -H 'Accept: application/json' http://127.0.0.1:3000/api/auth/status >/dev/null 2>&1; then break; fi
    sleep 1
  done
  docker exec "$app" curl -fsS http://127.0.0.1:3001/health | jq -e '.status=="ok"'
@@ -105,10 +105,10 @@ wait_ready(){
 wait_ready
 # Real API producer creates ordinary subscriber with actual product code.
 pw="Fixture-$(openssl rand -hex 10)"
-token=$(docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'Content-Type: application/json' \
+token=$(docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'X-Remnawave-Client-Type: browser' -H 'Accept: application/json' -H 'Content-Type: application/json' \
   -d "$(jq -nc --arg u fence_fixture_admin --arg p "$pw" '{username:$u,password:$p}')" \
   http://127.0.0.1:3000/api/auth/register | jq -er '.response.accessToken')
-docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'X-Remnawave-Client-Type: browser' -H 'Accept: application/json' -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   -d '{"username":"rwx_fence_subscriber","expireAt":"2027-12-31T12:00:00.000Z","trafficLimitBytes":1073741824}' \
   http://127.0.0.1:3000/api/users | jq -e '.response.username=="rwx_fence_subscriber"'
 pg_owner -c "SELECT count(*) FROM public.users WHERE username='rwx_fence_subscriber'" | grep -Fx 1
@@ -165,7 +165,7 @@ echo RESTART_REVALIDATION_AND_TAMPER_REFUSAL_OK
 python3 "$src/cold_fence_lab.py" "$root" reopen-explicit
 wait_ready
 pg_owner -c "SELECT count(*) FROM public.users WHERE username='rwx_fence_subscriber'" | grep -Fx 1
-docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H "Authorization: Bearer $token" \
+docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'X-Remnawave-Client-Type: browser' -H 'Accept: application/json' -H "Authorization: Bearer $token" \
   http://127.0.0.1:3000/api/users | jq -e '[.response.users[].username] | index("rwx_fence_subscriber") != null'
 echo ACTUAL_BACKEND_COLD_WINDOW_REOPEN_AND_SUBSCRIBER_PRESERVED
 echo COLD_FLEET_LAB_ONLY_NO_AUTOMATIC_FALLBACK_AUTHORITY
