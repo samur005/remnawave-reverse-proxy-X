@@ -30,7 +30,7 @@ MUTATING = {'netbird.setup.apply', 'netbird.setup.recover'}
 # AMD64 package install passed in an isolated Debian systemd root-host VM.
 # Live management enrollment and ACL path remain separately gated.
 INSTALL_RELEASE_VERIFIED = True
-REMOTE_INSTALL_RELEASE_VERIFIED = False
+REMOTE_INSTALL_RELEASE_VERIFIED = True
 JOIN_RELEASE_VERIFIED = False
 STATE_DIR = Path('/var/lib/remnawave-maintenance/netbird-setup')
 TTL = 300
