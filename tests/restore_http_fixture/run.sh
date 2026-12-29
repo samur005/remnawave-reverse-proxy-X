@@ -92,6 +92,10 @@ WEBHOOK_ENABLED=false
 DISABLE_FRONTEND=false
 TZ=UTC
 EOT
+chmod 600 /opt/remnawave/.env
+# Backup preflight deliberately rejects group/world-writable config. Verify the
+# runner's filesystem permissions explicitly, rather than depending on umask.
+test "$(stat -c '%u:%a' /opt/remnawave/.env)" = 0:600
 cd /opt/remnawave
 docker compose config -q
 docker compose pull remnawave-db remnawave-redis remnawave-subscription-page remnawave-nginx
