@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc8-direct"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc9-telegram"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,15 +16,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:d4732208eccc92e1ba008f1aa9865f6a5167cd76209b14deb9abb797eb443c67"
-RWX_BACKEND_CONFIG="sha256:9ff459ecffee1f892b9f4b6f7cf4b43721aa37acca1204a27eb725eeea1ee43a"
-RWX_BACKEND_SHA="ff4713826cc44cb5013616127d90f5fc0692c1cc436bfc47503aa622e502b809"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc8-direct/image-3.4.11-x.37-v63-rc8-direct-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:caf6795339544899451ba7d42535a4a8acdd6236398db363402e2df86ad7c7b4"
+RWX_BACKEND_CONFIG="sha256:b7aff88b3ca80e36b80bb97dd835661359e8501ecb1ff376eae6778c33cbc17a"
+RWX_BACKEND_SHA="c0919d90be6a9b5379d8eb64c957b6fc3d1314a211a0f870b9f57120030de567"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc9-telegram/image-3.4.11-x.37-v63-rc9-telegram-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="651d03aff93541d789bfb4daca029f2bd94aaa05"
+RWX_MAINTENANCE_COMMIT="ddfbaef731bccf03760d9c13942accab27749de8"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -69,7 +69,7 @@ b92229e844c6fb70a32bdb29542bd873bf5eb2ca2aef36c5da3becf2d33b5a32  ops_node_insta
 aaddb98d034753cd59631680b9dcd8def5f6cc70b7c086a304f7f7320e8ec9ea  ops_subscription_presets.py
 d65713efe85e135ca8e0a314aa70e0e4bef162451e6ab6eb046d9bfdd44adf8f  ops_subscription_page.py
 d8eb317ece99ade8f47c5c1be00ac031798f7294eafadad357d4dcf62c04e71e  ops_subscription_themes.py
-0ed866aebf9e8aaf587319d2dc245fff4df1d235f6839d75e10a8dc291d51f91  ops_telegram_backup.py
+72ba86b102bb7925ef8210aceb332bcce8ec2e516d748eb84d5577b22d4bf848  ops_telegram_backup.py
 791baa09f329df640e3633900cfa612a7bd36cf76054f94418480493a3521c45  ops_backup_restore.py
 fad659eabe966d362b1c3fe9998a5f06f4a2f272d2a4444f0e2541c5ea799587  ops_restore_live.py
 57b57637d8381c3b5c3c7a6cbb9d2a400acc1b281f9e3816c169836317000637  ops_restore_entry.py
