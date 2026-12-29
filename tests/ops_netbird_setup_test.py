@@ -127,7 +127,7 @@ class Tests(unittest.TestCase):
         self.assertIn('apt-get -s',s);self.assertIn('dpkg --force-confold --install',s);self.assertNotIn('curl |',s)
         j=n._join_script(KEY,'rwx-test',CLOUD,'a'*32);self.assertEqual(subprocess.run(['/bin/sh','-n'],input=j,text=True).returncode,0)
         self.assertEqual(j.count(KEY),1);self.assertIn('--setup-key-file',j);self.assertNotIn('--setup-key '+KEY,j)
-        self.assertLess(j.index('RWX_NB_ORIGIN'),j.index("( set -C; printf '%s\\n'"))
+        self.assertLess(j.index('RWX_NB_ORIGIN'),j.index('( set -C;'))
         self.assertLess(j.index('RWX_NB_ORIGIN'),j.index('RWX_SETUP_KEY'))
         for arg in ('--disable-dns=true','--disable-client-routes=true','--disable-server-routes=true','--disable-firewall=false'):
             self.assertIn(arg,j)
