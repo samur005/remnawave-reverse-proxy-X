@@ -86,10 +86,20 @@ async function init(){
   const m=manager();
   assert.equal(await routeHealth(m,u1),'verified');
   assert.equal(await routeHealth(m,u2),'verified');
+  writeFileSync(join(root,'enrolled-before-migration.json'),jsonify([await life.readLifecycle(u1),await life.readLifecycle(u2)]),{mode:0o600});
   console.log('ACTUAL_DB_LIFECYCLE_AND_PRODUCTION_FENCE_REFUSAL_OK');
 }
 async function expiryWhileWaiting(){
   const m=manager(),s=await state(m,2,'direct');
+  assert.notEqual(process.env.RWX_EXPECT_LEGACY_EXPIRY,'1');
+  assert.equal(jsonify([await life.readLifecycle(u1),await life.readLifecycle(u2)]),pem('enrolled-before-migration.json'));
+  const acl=await db.$queryRaw<{oldGone:boolean,newPrivate:boolean}[]>`SELECT pg_catalog.to_regprocedure('public.rwx_management_route_cas(uuid,text,text,bigint,text,text)') IS NULL AS "oldGone", coalesce((SELECT NOT EXISTS(SELECT 1 FROM pg_catalog.aclexplode(coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') FROM pg_catalog.pg_proc p WHERE p.oid=pg_catalog.to_regprocedure('public.rwx_management_route_cas(uuid,text,text,bigint,text,text,bigint)')),false) AS "newPrivate"`;
+  assert.deepEqual(acl,[{oldGone:true,newPrivate:true}]);
+  const marker=(await provider.get(u2)).marker;
+  assert.equal(await repo.cas(s,null,marker,Date.now()-1000),null);
+  assert.equal(await repo.cas(s,null,marker,Date.now()+60000),null);
+  assert.equal((await m.snapshot(u2))?.generation,s.generation);
+  console.log('REAL_EXISTING_ENROLLED_ROWS_PRESERVED_AND_UNBOUNDED_SQL_REMOVED');
   const probe=await m.probe(s,'reverse');assert.equal(probe.health,'verified');assert.ok(probe.proof);
   const proofAt=Date.now(),entered=deferred(),release=deferred();
   const held=m.routeRequestWithAdmission(u2,45000,'read',async r=>{
