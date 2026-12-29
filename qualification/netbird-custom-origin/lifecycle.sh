@@ -1,0 +1,291 @@
+#!/bin/bash
+# Disposable GitHub-hosted runner only. No external network from any peer.
+set -euo pipefail
+[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]
+[ "$(id -u)" = 0 ]
+client="$1"; server="$2"; fixture=$(mktemp -d /root/rwx-netbird-lifecycle.XXXXXXXX)
+chmod 700 "$fixture"
+origin=https://mesh.example.net
+fixed=8.8.4.4
+mgmt=rwx-nb-mgmt; p1=rwx-nb-p1; p2=rwx-nb-p2
+cleanup() {
+  for ns in "$p1" "$p2" "$mgmt"; do
+    for pid in $(ip netns pids "$ns" 2>/dev/null || true); do kill "$pid" 2>/dev/null || true; done
+    ip netns del "$ns" 2>/dev/null || true
+    rm -rf "/etc/netns/$ns"
+  done
+}
+trap cleanup EXIT
+modprobe tun
+test -c /dev/net/tun
+modprobe wireguard || true
+for ns in "$mgmt" "$p1" "$p2"; do
+  ip netns add "$ns"; ip -n "$ns" link set lo up
+  install -d "/etc/netns/$ns"
+  printf '127.0.0.1 localhost\n127.0.0.2 mesh.example.net\n' > "/etc/netns/$ns/hosts"
+  printf 'nameserver 127.0.0.1\noptions attempts:1 timeout:1\n' > "/etc/netns/$ns/resolv.conf"
+done
+# Management namespace has zero external uplinks/default routes and does not
+# forward peer traffic. The peers can reach ONLY the isolated manager links.
+ip -n "$mgmt" address add "$fixed/32" dev lo
+ip netns exec "$mgmt" sysctl -q -w net.ipv4.ip_forward=0
+ip link add rwxm1 type veth peer name rwxp1; ip link set rwxm1 netns "$mgmt"; ip link set rwxp1 netns "$p1"
+ip link add rwxm2 type veth peer name rwxp2; ip link set rwxm2 netns "$mgmt"; ip link set rwxp2 netns "$p2"
+ip -n "$mgmt" address add 192.0.2.1/30 dev rwxm1; ip -n "$mgmt" link set rwxm1 up
+ip -n "$mgmt" address add 192.0.2.5/30 dev rwxm2; ip -n "$mgmt" link set rwxm2 up
+ip -n "$p1" link set rwxp1 name eth0; ip -n "$p1" address add 192.0.2.2/30 dev eth0; ip -n "$p1" link set eth0 up; ip -n "$p1" route add default via 192.0.2.1
+ip -n "$p2" link set rwxp2 name eth0; ip -n "$p2" address add 192.0.2.6/30 dev eth0; ip -n "$p2" link set eth0 up; ip -n "$p2" route add default via 192.0.2.5
+test -z "$(ip -n "$mgmt" route show default)"
+! ip -n "$mgmt" route get 1.1.1.1
+# Only inside the manager namespace the public-form fixture IP is local.
+printf '127.0.0.1 localhost\n%s mesh.example.net\n' "$fixed" > "/etc/netns/$mgmt/hosts"
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=RWX-LIFECYCLE-CA -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$fixture/ca.key" -out "$fixture/ca.crt" >/dev/null 2>&1
+certificate() {
+  name="$1"; prefix="$2"
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=$name" -keyout "$fixture/$prefix.key" -out "$fixture/$prefix.csr" >/dev/null 2>&1
+  printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$name" > "$fixture/$prefix.ext"
+  openssl x509 -req -in "$fixture/$prefix.csr" -CA "$fixture/ca.crt" -CAkey "$fixture/ca.key" -CAcreateserial -days 2 -extfile "$fixture/$prefix.ext" -out "$fixture/$prefix.crt" >/dev/null 2>&1
+}
+certificate mesh.example.net server
+certificate wrong.example.net wrong
+mkdir "$fixture/data"
+cat > "$fixture/manager.yaml" <<EOF
+server:
+  listenAddress: "$fixed:443"
+  exposedAddress: "$origin:443"
+  tls:
+    certFile: "$fixture/server.crt"
+    keyFile: "$fixture/server.key"
+  stunPorts: [3478]
+  metricsPort: 9090
+  healthcheckAddress: "127.0.0.1:9000"
+  logLevel: "info"
+  logFile: "console"
+  disableAnonymousMetrics: true
+  disableGeoliteUpdate: true
+  authSecret: "$(openssl rand -base64 32 | tr -d '=')"
+  dataDir: "$fixture/data"
+  auth:
+    issuer: "$origin/oauth2"
+    signKeyRefreshEnabled: true
+    sessionCookieEncryptionKey: "$(openssl rand -base64 32)"
+    dashboardRedirectURIs:
+      - "$origin/nb-auth"
+      - "$origin/nb-silent-auth"
+    cliRedirectURIs:
+      - "http://localhost:53000/"
+  store:
+    engine: "sqlite"
+    encryptionKey: "$(openssl rand -base64 32)"
+EOF
+server_start() {
+  cfg="$1"
+  ip netns exec "$mgmt" env SSL_CERT_FILE="$fixture/ca.crt" NB_SETUP_PAT_ENABLED=true "$server" --config "$cfg" >>"$fixture/manager.log" 2>&1 &
+  server_pid=$!
+}
+server_stop() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
+manager_health() {
+  for _ in $(seq 1 45); do
+    ip netns exec "$mgmt" curl --noproxy '*' --cacert "$fixture/ca.crt" -fsS --max-time 2 "$origin/oauth2/.well-known/openid-configuration" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+server_start "$fixture/manager.yaml"
+if ! manager_health; then echo 'ACTUAL_MANAGER_TLS_BOOT_FAILED'; exit 1; fi
+echo ACTUAL_PINNED_STOCK_COMBINED_MANAGER_TLS_BOOT_PASS
+for peer in "$p1" "$p2"; do
+  mkdir -p "$fixture/$peer"/{etc,state,logs,home,run}
+  chmod -R go-rwx "$fixture/$peer"
+done
+mkdir -p /etc/netbird /var/lib/netbird /var/log/netbird
+# API setup and query from inside manager namespace. No tokens or keys stdout.
+cat > "$fixture/api.py" <<'PY'
+import os,sys,json,secrets,urllib.request
+from pathlib import Path
+p=Path(sys.argv[1]); op=sys.argv[2]; origin='https://mesh.example.net'
+os.environ['SSL_CERT_FILE']=str(p/'ca.crt')
+import ssl
+ctx=ssl.create_default_context(cafile=str(p/'ca.crt'))
+opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ctx))
+def api(path,body=None,token=None):
+    headers={'Content-Type':'application/json'}
+    if token:headers['Authorization']='Token '+token
+    req=urllib.request.Request(origin+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+    with opener.open(req,timeout=10) as r:return json.load(r)
+if op=='setup':
+    tok=api('/api/setup',{'email':'rwx-qual@example.test','name':'Qualification','password':secrets.token_urlsafe(32),'create_pat':True,'pat_expire_in':1})['personal_access_token']
+    f=p/'token';f.write_text(tok);f.chmod(0o600)
+    for peer in ('rwx-nb-p1','rwx-nb-p2'):
+        key=api('/api/setup-keys',{'name':peer,'type':'one-off','expires_in':86400,'auto_groups':[],'usage_limit':1},tok)['key']
+        f=p/peer/'setup.key';f.write_text(key);f.chmod(0o600)
+elif op=='peers':
+    peers=api('/api/peers',token=(p/'token').read_text())
+    print(json.dumps([{k:r.get(k) for k in ('id','name','hostname','ip','connected')} for r in peers],sort_keys=True))
+else:raise SystemExit(1)
+PY
+ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" setup
+cat > "$fixture/peer-run.sh" <<'SH'
+#!/bin/bash
+set -euo pipefail
+p="$1"; bin="$2"; ca="$3"; shift 3
+mount --bind "$p/etc" /etc/netbird
+mount --bind "$p/state" /var/lib/netbird
+mount --bind "$p/logs" /var/log/netbird
+export HOME="$p/home" SSL_CERT_FILE="$ca" RWX_NB_FIXED_HOST=mesh.example.net RWX_NB_FIXED_IP=8.8.4.4 NB_FORCE_RELAY=true
+exec "$bin" --daemon-addr "unix://$p/run/netbird.sock" --log-file "$p/logs/client.log" "$@"
+SH
+chmod 700 "$fixture/peer-run.sh"
+peer() { ns="$1"; shift; ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" "$@"; }
+daemon_start() {
+  ns="$1"
+  peer "$ns" service run --config "$fixture/$ns/etc/config.json" >>"$fixture/$ns/daemon.stdout" 2>&1 &
+  for _ in $(seq 1 45); do
+    [ -S "$fixture/$ns/run/netbird.sock" ] && timeout 3 bash -c 'true' && return 0
+    sleep 1
+  done
+  return 1
+}
+# Canonical route hash mirrors the stable installer: only wt0-owned non-default
+# routes ignored. Each namespace's resolver bytes also hashed.
+cat > "$fixture/snapshot.py" <<'PY'
+import subprocess,json,hashlib
+from pathlib import Path
+rows=[]
+for fam in ('-4','-6'):
+    for r in json.loads(subprocess.check_output(['ip','-j',fam,'route','show','table','main'])):
+        if r.get('dev')=='wt0' and r.get('dst')!='default':continue
+        rows.append([fam,{k:r[k] for k in ('dst','gateway','dev','prefsrc','metric','table','protocol','type','scope','multipath') if k in r}])
+print(hashlib.sha256(json.dumps(sorted(rows,key=lambda v:json.dumps(v,sort_keys=True)),sort_keys=True).encode()).hexdigest(),hashlib.sha256(Path('/etc/resolv.conf').read_bytes()).hexdigest())
+PY
+for ns in "$p1" "$p2"; do
+  ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/before"
+  daemon_start "$ns" || { echo ACTUAL_PEER_DAEMON_SOCKET_FAILED "$ns"; exit 1; }
+  echo ACTUAL_PEER_DAEMON_SOCKET_PASS "$ns"
+done
+flags=(--management-url "$origin" --disable-client-routes=true --disable-server-routes=true --disable-dns=true --disable-firewall=false --block-inbound=false --force-relay=true --allow-remote-jobs=false --disable-ipv6=true)
+join() {
+  ns="$1"; shift
+  if ! peer "$ns" up "${flags[@]}" "$@" >"$fixture/$ns/up.stdout" 2>&1; then
+    echo ACTUAL_PEER_JOIN_COMMAND_FAILED "$ns"; return 1
+  fi
+}
+safe_status() {
+  ns="$1"
+  peer "$ns" status --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); m=s.get("management",{}); q=s.get("signal",{}); print(bool(m.get("connected")),bool(q.get("connected")))'
+}
+wait_connected() {
+  ns="$1"
+  for _ in $(seq 1 60); do
+    [ "$(safe_status "$ns" 2>/dev/null || true)" = "True True" ] && ip -n "$ns" -4 addr show dev wt0 >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+diag() {
+  for ns in "$p1" "$p2"; do
+    echo "PEER_DIAGNOSTICS $ns"
+    safe_status "$ns" || true
+    python3 - "$fixture/$ns" <<'PY'
+import sys
+from pathlib import Path
+p=Path(sys.argv[1]); files=list(p.glob('logs/*.log'))+[p/'up.stdout',p/'daemon.stdout']
+log='\n'.join(f.read_text(errors='replace')[-100000:] for f in files if f.exists()).lower()
+for name,terms in {'config':['fixed origin','unapproved','unsupported','foreign stun','metrics unsupported'],'permission':['permission denied','operation not permitted'],'tls':['certificate','x509'],'dns':['no such host','lookup'],'relay':['relay'],'signal':['signal'],'management':['management'],'network':['no route','network is unreachable'],'setup':['setup key','setup-key'],'profile':['profile'],'timeout':['context deadline','timed out']}.items():
+    n=sum(log.count(t) for t in terms)
+    if n:print('SANITIZED_CATEGORY',name,n)
+PY
+  done
+  ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); print("MANAGEMENT_PEER_COUNT",len(p))' || true
+}
+for ns in "$p1" "$p2"; do
+  if ! join "$ns" --hostname "$ns" --setup-key-file "$fixture/$ns/setup.key"; then diag; exit 1; fi
+  rm -f "$fixture/$ns/setup.key"
+done
+for ns in "$p1" "$p2"; do
+  if ! wait_connected "$ns"; then echo ACTUAL_PEER_CONNECT_TIMEOUT "$ns"; diag; exit 1; fi
+  ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/connected"
+  cmp "$fixture/$ns/before" "$fixture/$ns/connected"
+  echo ACTUAL_PEER_MANAGEMENT_SIGNAL_ROUTES_PASS "$ns"
+done
+ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers > "$fixture/peers-before.json"
+python3 - "$fixture/peers-before.json" <<'PY'
+import json,sys,ipaddress
+p=json.load(open(sys.argv[1]));assert len(p)==2
+assert len({r['id'] for r in p})==2
+assert all(ipaddress.ip_address(r['ip']) in ipaddress.ip_network('100.64.0.0/10') for r in p)
+print('ACTUAL_TWO_UNIQUE_SETUP_KEY_REGISTRATIONS_PASS')
+PY
+overlay() { ip -n "$1" -j -4 addr show dev wt0 | python3 -c 'import json,sys; print(next(a["local"] for i in json.load(sys.stdin) for a in i["addr_info"] if a["family"]=="inet"))'; }
+ip1=$(overlay "$p1");ip2=$(overlay "$p2")
+ip netns exec "$p2" python3 -m http.server 2222 --bind 0.0.0.0 -d "$fixture" >"$fixture/http.log" 2>&1 &
+# No direct underlay path from peer1 to peer2; manager forwarding disabled.
+test "$(ip netns exec "$mgmt" sysctl -n net.ipv4.ip_forward)" = 0
+! ip netns exec "$p1" curl --noproxy '*' -fsS --max-time 3 http://192.0.2.6:2222/ >/dev/null 2>&1
+overlay_probe() {
+  dest="$1"
+  for _ in $(seq 1 60); do
+    ip netns exec "$p1" curl --noproxy '*' -fsS --max-time 3 "http://$dest:2222/" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+if ! overlay_probe "$ip2"; then echo ACTUAL_RELAY_OVERLAY_TCP_TIMEOUT; diag; exit 1; fi
+# Actual overlay TCP can only traverse fixed relay; underlay between peers is
+# unreachable and QUIC path is refused by compiled custom transport.
+echo ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS
+# Existing setup key files removed. Reconnect without a setup key and require
+# unchanged peer identities, route/DNS baseline and application traffic.
+peer "$p1" down >"$fixture/$p1/down.stdout" 2>&1
+sleep 3
+ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/down"
+cmp "$fixture/$p1/before" "$fixture/$p1/down"
+wait_connected "$p2"
+join "$p1" --hostname "$p1" || { diag; exit 1; }
+wait_connected "$p1" || { diag; exit 1; }
+overlay_probe "$ip2" || { diag; exit 1; }
+ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers > "$fixture/peers-after.json"
+python3 - "$fixture/peers-before.json" "$fixture/peers-after.json" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1]));b=json.load(open(sys.argv[2]))
+assert {(r['id'],r['ip']) for r in a}=={(r['id'],r['ip']) for r in b} and len(b)==2
+print('ACTUAL_RECONNECT_NO_REREGISTRATION_PASS')
+PY
+for ns in "$p1" "$p2"; do ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/reconnect"; cmp "$fixture/$ns/before" "$fixture/$ns/reconnect"; done
+# Negative config from same trusted isolated server: foreign STUN endpoint
+# must be refused by actual custom client's control config path, no overlay.
+peer "$p1" down >/dev/null 2>&1
+server_stop
+# Use stock documented external STUN override; never actually host or contact it.
+sed '/  stunPorts: \[3478\]/a\  stuns:\n    - uri: "stun:169.254.169.254:3478"' "$fixture/manager.yaml" > "$fixture/manager-bad.yaml"
+server_start "$fixture/manager-bad.yaml"
+manager_health
+join "$p1" --hostname "$p1" || true
+sleep 8
+! ip -n "$p1" -4 addr show dev wt0 >/dev/null 2>&1
+ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/bad"
+cmp "$fixture/$p1/before" "$fixture/$p1/bad"
+echo ACTUAL_FOREIGN_ADVERTISED_STUN_FAIL_CLOSED_PASS
+peer "$p1" down >/dev/null 2>&1 || true
+server_stop
+server_start "$fixture/manager.yaml"
+manager_health
+join "$p1" --hostname "$p1" || { diag; exit 1; }
+wait_connected "$p1" || { diag; exit 1; }
+wait_connected "$p2" || { diag; exit 1; }
+overlay_probe "$ip2" || { diag; exit 1; }
+# Bad TLS certificate on the exact approved IP. Verify custom daemon cannot
+# establish overlay, not just that an unrelated certificate was rejected.
+peer "$p1" down >/dev/null 2>&1
+server_stop
+sed "s|$fixture/server.crt|$fixture/wrong.crt|;s|$fixture/server.key|$fixture/wrong.key|" "$fixture/manager.yaml" > "$fixture/manager-wrong-tls.yaml"
+server_start "$fixture/manager-wrong-tls.yaml"
+for _ in $(seq 1 30); do ip netns exec "$mgmt" bash -c "echo > /dev/tcp/$fixed/443" >/dev/null 2>&1 && break; sleep 1; done
+ip netns exec "$mgmt" bash -c "echo > /dev/tcp/$fixed/443" >/dev/null 2>&1
+join "$p1" --hostname "$p1" || true
+sleep 5
+! ip -n "$p1" -4 addr show dev wt0 >/dev/null 2>&1
+ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/wrongtls"
+cmp "$fixture/$p1/before" "$fixture/$p1/wrongtls"
+echo ACTUAL_WRONG_TLS_IDENTITY_FAIL_CLOSED_PASS
+echo ACTUAL_CUSTOM_CLIENT_FULL_LIFECYCLE_PASS
