@@ -1,0 +1,44 @@
+name: Verify final installer x.20 with exact RC8 source and archive pins
+on:
+  push:
+    branches: [release/v63-rc8-direct-pinned-installer]
+    paths: ['.github/workflows/test-v63-pinned-installer.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-rc8-direct-pinned-installer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 651d03aff93541d789bfb4daca029f2bd94aaa05 5e7ea1672530ad8679094d5d7750bc05dd782441
+          test "$(git diff --name-only 651d03aff93541d789bfb4daca029f2bd94aaa05 5e7ea1672530ad8679094d5d7750bc05dd782441 | paste -sd,)" = "docs/V62-REINSTALL.md,install_remnawave.sh,src/modules/edition.sh"
+          test "$(git diff --name-only 5e7ea1672530ad8679094d5d7750bc05dd782441 HEAD)" = '.github/workflows/test-v63-pinned-installer.yml'
+          grep -Fx 'SCRIPT_VERSION="3.8.4-x.20"' install_remnawave.sh
+          grep -Fx 'RWX_MAINTENANCE_COMMIT="651d03aff93541d789bfb4daca029f2bd94aaa05"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_ID="sha256:d4732208eccc92e1ba008f1aa9865f6a5167cd76209b14deb9abb797eb443c67"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_CONFIG="sha256:9ff459ecffee1f892b9f4b6f7cf4b43721aa37acca1204a27eb725eeea1ee43a"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_SHA="ff4713826cc44cb5013616127d90f5fc0692c1cc436bfc47503aa622e502b809"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc8-direct/image-3.4.11-x.37-v63-rc8-direct-linux-amd64.tar.gz"' src/modules/edition.sh
+          grep -Fx 'REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc8-direct"' src/modules/edition.sh
+          curl -fsS https://api.github.com/repos/samur005/backend-X/releases/tags/3.4.11-x.37-v63-rc8-direct | jq -e '.prerelease and (.draft|not) and any(.assets[]; .name=="image-3.4.11-x.37-v63-rc8-direct-linux-amd64.tar.gz" and .size==179285777 and .digest=="sha256:ff4713826cc44cb5013616127d90f5fc0692c1cc436bfc47503aa622e502b809")'
+          bash -n install_remnawave.sh src/modules/edition.sh
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          python3 - <<'PY'
+          import sys,hashlib,pathlib
+          sys.path.insert(0,'src/modules')
+          import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c, ops_reverse_cascade as r
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and n.ARM64_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          assert d.SUPPORTED == d.ACTIONS and c.SUPPORTED == c.ACTIONS and r.SUPPORTED == r.ACTIONS
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_netbird_setup.py').read_bytes()).hexdigest()=='f7bf580954a825facd71005b2b3974ef80e800731ef66583adbc10e448343fc2'
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_certificates.py').read_bytes()).hexdigest()=='95dac963b2cd8f75e19edfe86a532fa37384e8594fc53e9df14a669980a58c0c'
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_direct_cascade.py').read_bytes()).hexdigest()=='c7cc6e032945e71d8c1dca451752862a492817db65c698109da4f25e624e8cb8'
+          PY
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
+          echo V63_PINNED_INSTALLER_EXACT_SMOKE_OK
