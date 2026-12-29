@@ -144,13 +144,37 @@ def main():
  wait(converged,120,'old live listener and closed temporary ports with exact rollback state')
  print('ACTUAL_ROLLBACK_RUNTIME_CONVERGED_ORIGINAL_LISTENER_AND_PREFLIGHT_OK',flush=True)
  plan=ok('direct.plan.after-rollback',d.dispatch('tunnels.direct.plan',spec,experimental=True))
- res=ok('direct.apply',d.dispatch('tunnels.direct.apply',{'planId':plan['planId']},experimental=True))
- assert res['directProbe'] and res['vlessProbe'] and res['backupId']
+ member_proofs=[]
+ def record_member(fn,msg,attempts=4):
+  original_wait(fn,msg,attempts)
+  if msg.startswith('Обычный участник сквада'):
+   member_proofs.append('hidden')
+   print('ACTUAL_ORDINARY_MEMBER_AUTHORIZED_ON_HIDDEN_HOST_BEFORE_PUBLICATION_OK',flush=True)
+  if msg.startswith('Опубликованная подписка обычного участника'):
+   member_proofs.append('published')
+   print('ACTUAL_SAME_ORDINARY_MEMBER_AUTHORIZED_ON_PUBLISHED_SUBSCRIPTION_OK',flush=True)
+ b.wait_probe=record_member
+ try:res=ok('direct.apply',d.dispatch('tunnels.direct.apply',{'planId':plan['planId']},experimental=True))
+ finally:b.wait_probe=original_wait
+ assert res['directProbe'] and res['vlessProbe'] and res['backupId'] and member_proofs==['hidden','published']
+ assert panel.user('rwx_do_'+res['operationId'][:16]) is None
+ assert panel.user('rwx_dt_'+res['operationId'][:16]) is None
+ assert not any(q.get('name')=='RWX d test '+res['operationId'][:16] for q in panel.squads())
  assert [panel.host(x['uuid']) for x in hosts]==old_hosts
- # Independently validate actual published profile via subscriber and the exit.
- raw=panel.request('GET','subscriptions/by-short-uuid/'+subscriber['shortUuid']+'/raw?withDisabledHosts=true')
- outbound=b.user_probe_config(raw,res['hostUuid'],addrs[0],spec['clientPort'])
- b.Remote(addrs[1]).probe(outbound,addrs[1])
+ # A second, genuinely pre-existing ordinary subscriber is independent of
+ # product-generated probes. Test the published data path and the original
+ # old entry host, using only normal subscription export, no reset.
+ existing=panel.user('fixture_direct_subscriber')
+ assert b.ids(existing['activeInternalSquads'])==[squad['uuid']]
+ def existing_probe(host,port,expected):
+  raw=panel.request('GET','subscriptions/by-short-uuid/'+subscriber['shortUuid']+'/raw')
+  outbound=b.user_probe_config(raw,host,addrs[0],port)
+  assert outbound['settings']['vnext'][0]['users'][0]['id']==existing['vlessUuid']
+  b.Remote(addrs[1],addrs[1]).probe(outbound,expected)
+ b.wait_probe(lambda:existing_probe(res['hostUuid'],spec['clientPort'],addrs[1]),'pre-existing subscriber new direct path not authorized',attempts=6)
+ print('ACTUAL_PREEXISTING_ORDINARY_SUBSCRIBER_NORMAL_PUBLISHED_CASCADE_OK',flush=True)
+ b.wait_probe(lambda:existing_probe(hosts[0]['uuid'],14443,addrs[0]),'pre-existing subscriber original direct path not authorized',attempts=6)
+ print('ACTUAL_PREEXISTING_SUBSCRIBER_ORIGINAL_HOST_SURVIVES_OK',flush=True)
  out=ok('direct.status',d.dispatch('tunnels.direct.status',{'operationId':res['operationId']},experimental=True))
  assert out['tunnelHealthy'] and out['hostPublished']
  # Existing profiles still contain and expose original inbounds/outbounds.
