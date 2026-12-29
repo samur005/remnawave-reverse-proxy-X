@@ -29,6 +29,8 @@ jobs:
           chmod 700 "$dir"
           cleanup() { systemctl stop netbird >/dev/null 2>&1 || true; docker rm -f rwx-nb-proxy rwx-nb-server >/dev/null 2>&1 || true; [ ! -f "$dir/canary.pid" ] || kill "$(cat "$dir/canary.pid")" 2>/dev/null || true; }
           trap cleanup EXIT
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends strace >/dev/null
           modprobe tun
           test -c /dev/net/tun
           # RFC5737 addresses never leave this disposable runner. No production
@@ -183,7 +185,15 @@ jobs:
           help_text=subprocess.check_output(['netbird','up','--help'],timeout=10,text=True)
           print('CLI_FORCE_RELAY_HELP', '--force-relay' in help_text, 'CLI_REMOTE_JOBS_HELP', '--allow-remote-jobs' in help_text)
           script=script.replace('$v6 >/dev/null 2>&1','$v6 > "$d/diag" 2>&1 || { rc=$?; python3 - "$d/diag" <<\'RWX_DIAG\'\nimport sys\ns=open(sys.argv[1]).read().lower()\nfor category,terms in {"unknown-flag":["unknown flag","unknown shorthand"],"tls":["certificate","x509","tls"],"dns":["lookup","no such host"],"permission":["permission denied","operation not permitted"],"refused":["connection refused"],"timeout":["context deadline","timed out"],"invalid-key":["setup key","setup-key"],"daemon":["daemon","rpc"]}.items():\n    if any(t in s for t in terms):print("JOIN_FAILURE_CATEGORY",category)\nRWX_DIAG\nexit "$rc"; }',1)
-          p=subprocess.run(['/bin/sh','-s'],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=65)
+          pid=subprocess.check_output(['systemctl','show','netbird','-p','MainPID','--value'],text=True).strip()
+          assert pid.isdigit() and int(pid)>1
+          private_hosts=subprocess.check_output(['nsenter','-t',pid,'-m','cat','/etc/hosts'],text=True)
+          assert '192.0.2.10 nb-qual.test' in private_hosts and '192.0.2.11 nb-qual.test' not in private_hosts
+          trace=subprocess.Popen(['strace','-f','-p',pid,'-e','trace=connect','-o',str(d/'daemon.connect')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          try:
+              p=subprocess.run(['/bin/sh','-s'],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=65)
+          finally:
+              trace.terminate();trace.wait(timeout=10)
           print('JOIN_COMMAND_EXIT',p.returncode)
           for line in p.stdout.decode('utf-8','replace').splitlines():
               if line.startswith('JOIN_FAILURE_CATEGORY ') and line.split()[-1] in ('unknown-flag','tls','dns','permission','refused','timeout','invalid-key','daemon'):print(line)
@@ -192,6 +202,24 @@ jobs:
               log=subprocess.run(['journalctl','-u','netbird','--no-pager','-n','100'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10).stdout.decode('utf-8','replace').lower()
               for category,terms in {'tls':['certificate','x509'],'dns':['lookup','no such host'],'permission':['permission denied','operation not permitted'],'timeout':['context deadline','timed out'],'relay':['relay'],'signal':['signal'],'management':['management']}.items():
                   if any(t in log for t in terms):print('JOIN_JOURNAL_CATEGORY',category)
+              state=n._inspect(l)
+              print('JOIN_POST_STATE',state['managementConnected'],state['signalConnected'],bool(state.get('overlayAddress')))
+              files=[x for x in Path('/var/log/netbird').glob('**/*.log') if x.is_file()]
+              log='\n'.join(x.read_text(errors='replace')[-200000:] for x in files).lower()
+              print('DAEMON_LOG_FILES',len(files))
+              for category,terms in {'tls':['certificate','x509'],'dns':['lookup','no such host','name resolution'],'permission':['permission denied','operation not permitted','not permitted'],'timeout':['context deadline','timed out'],'relay':['relay'],'signal':['signal'],'management':['management','login'],'network':['network is unreachable','connection refused','no route to host'],'raw':['af_packet','raw socket']}.items():
+                  count=sum(log.count(t) for t in terms)
+                  if count:print('JOIN_FILE_LOG_CATEGORY',category,count)
+              conn=(d/'daemon.connect').read_text(errors='replace') if (d/'daemon.connect').exists() else ''
+              print('DAEMON_CONNECT_SYSCALLS',conn.count('connect('),'APPROVED_IP',conn.count('192.0.2.10'),'DENIED_FIXTURE_IP',conn.count('192.0.2.11'),'LOOPBACK',conn.count('127.0.0.'))
+              original=socket.getaddrinfo
+              def fixture_getaddrinfo(host,*args,**kwargs):
+                  return original(ip if host=='nb-qual.test' else host,*args,**kwargs)
+              socket.getaddrinfo=fixture_getaddrinfo
+              try:
+                  peers=api('/api/peers',token=tok)
+                  print('ACTUAL_MANAGEMENT_PEER_COUNT',len(peers))
+              finally:socket.getaddrinfo=original
               raise AssertionError('Fixed-origin join command failed')
           assert p.stdout.decode('utf-8').strip()=='JOIN_SUBMITTED'
           state=n._wait_join(l,origin)
