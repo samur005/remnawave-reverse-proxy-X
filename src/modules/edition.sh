@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-rc5"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v62-route-gate-hotfix"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,10 +16,10 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014"
-RWX_BACKEND_CONFIG="sha256:5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62"
-RWX_BACKEND_SHA="31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-rc5/image-3.4.11-x.37-v62-rc5-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:6a20481ea453229920d9d73b5f143cf542a94a052341d3c4495fe67168e6c7e9"
+RWX_BACKEND_CONFIG="sha256:e8ffb6842d1393dea00b98abfb1150a77529064f602e7817123a0b578e6422f2"
+RWX_BACKEND_SHA="2afd5689b1be269531e6bf2450cf97f8ad7d75d24fd2c80297cced9f31b960ff"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v62-route-gate-hotfix/image-3.4.11-x.37-v62-route-gate-hotfix-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
