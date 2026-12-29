@@ -63,7 +63,18 @@ def job(action,payload=None,confirm=False):
  while time.monotonic()<deadline:
   r=maint('job.status',{'id':jobid})
   if r['state']=='succeeded':return r['result']
-  if r['state']=='failed':raise RuntimeError('maintenance task failed: '+action)
+  if r['state']=='failed':
+   print('FIXTURE_JOB_FAILED_ACTION',action,flush=True)
+   if action=='backup.create':
+    # Root diagnostic only on disposable fixture; refuse to treat an alternate
+    # success as an HTTP pass. These messages are fixed source error literals.
+    try: backup._create_backup()
+    except Exception as exc:
+     reason=str(exc)
+     allowed={'Backup directory unavailable','Unsafe backup directory ownership or permissions','Database backup preflight failed','Cannot safely copy panel configuration','Database dump or pg_restore verification failed','Insufficient free space for a verified backup','Remnawave panel is not installed','A backup operation is already in progress'}
+     print('FIXTURE_ROOT_BACKUP_DIAGNOSTIC',reason if reason in allowed else type(exc).__name__,flush=True)
+    else: print('FIXTURE_ROOT_BACKUP_DIAGNOSTIC_ROOT_PATH_OK_HTTP_PATH_FAILED',flush=True)
+   raise RuntimeError('maintenance task failed: '+action)
   time.sleep(.5)
  raise RuntimeError('maintenance job timed out: '+action)
 
@@ -134,6 +145,7 @@ def main():
         return api('/users','POST',{'username':name,'expireAt':'2030-12-31T12:00:00.000Z','trafficLimitBytes':2147483648,'activeInternalSquads':[squad['uuid']]},(200,201),'api')
     before=create('fixture_before_backup')
     short=before['shortUuid'];assert sub_html(short)
+    print('FIXTURE_USER_AND_ACTUAL_SUBPAGE_OK',flush=True)
     b=job('backup.create',{},True)
     assert b.get('status')=='ok' and b.get('pgRestoreList') is True
     bid=b['backup']['id'];sha=b['backup']['sha256']
