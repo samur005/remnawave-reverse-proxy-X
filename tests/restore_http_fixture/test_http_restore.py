@@ -323,9 +323,24 @@ def main():
         token=api('/auth/login','POST',{'username':'fixture_admin','password':pw},(200,201),'none')['accessToken']
         assert api('/users/'+str(after['id']),auth='api')['username']=='fixture_after_backup' and sub_html(short)
         print('ACTUAL_PRECOMMIT_DAEMON_CRASH_ROLLBACK_ORIGINAL_OID_USERS_CACHE_SUBSCRIPTION_OK',flush=True)
+        # Recovery intentionally retained candidate cache DB15 and stage for audit.
+        # A new restore must refuse until approved independent retained-data review;
+        # do not erase the spare DB to manufacture a successful second apply.
+        assert int(valkey(15,'DBSIZE'))>0
         plan=job('backup.restore.plan',{'backupId':bid});pid=plan['restorePlanId']
         assert plan['applyEnabled'] and plan['sha256']==sha
         payload={'backupId':bid,'sha256':sha,'restorePlanId':pid}
+        denied=job('backup.restore.apply',payload,True)
+        assert denied.get('status')=='error' and denied.get('reason')=='cache_logical_database_not_exclusive'
+        assert entry._active(entry.STATE_ROOT)[2]=='input_aborted' and not entry.maintenance_blocked(entry.STATE_ROOT)
+        assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==oldoid
+        assert valkey(1,'GET','rwx-fixture-original')==sentinel and db_sql('SELECT count(*) FROM users')=='2'
+        assert sub_html(short) and int(valkey(15,'DBSIZE'))>0
+        print('ACTUAL_SECOND_RESTORE_REFUSED_RETAINED_NONEMPTY_SPARE_CACHE_NO_DATA_CHANGED',flush=True)
+        with entry._lock(entry.STATE_ROOT,True):(root/'qualified.json').unlink()
+        assert 'backup.restore.apply' not in maint('capabilities')['supportedActions']
+        print('HTTP_PRECOMMIT_CRASH_RECOVERY_AND_RETAINED_DATA_GUARD_DISPOSABLE_COMPLETE',flush=True)
+        return 0
     elif crash_mode=='postcommit':
         crash_receipt=crash_during_restore(payload,crash_mode,snapshot,vm_proof)
         assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==str(crash_receipt['stagedOid'])
