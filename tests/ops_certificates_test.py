@@ -89,6 +89,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(self.host.events)
     def test_registered_recovery_of_unqualified_operation_refused(self):
         ident='a'*32
+        self.state.mkdir(mode=0o700)
         c.b.write_state(self.state/('job-'+ident)/'operation.json',{'id':ident,'status':'rollback_failed','stage':'production','snapshot':{'name':D,'domains':[D],'method':{'method':'dns-cloudflare'},'consumers':[]}})
         result=self.registered('recover',{'operationId':ident})
         self.assertEqual(result['status'],'error',result)
