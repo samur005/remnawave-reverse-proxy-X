@@ -48,6 +48,49 @@ class TelegramTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((tg.STATE_DIR/"config.json").stat().st_mode),0o600)
         self.assertFalse(tg.due())
         self.assertRaises(ValueError,tg.dispatch,"telegram.configure",{**CFG,"scheduleEnabled":True})
+    def test_plaintext_is_default_but_requires_explicit_acknowledgement(self):
+        r=tg.dispatch("telegram.status",{})
+        self.assertFalse(r["encryptionEnabled"])
+        self.assertFalse(r["plaintextAcknowledged"])
+        cfg={**CFG,"recipient":"","encryptionEnabled":False,"plaintextAcknowledged":False}
+        with self.assertRaises(ValueError):
+            tg.dispatch("telegram.configure",cfg)
+        with self.assertRaises(ValueError):
+            tg.dispatch("telegram.configure",{**cfg,"scheduleEnabled":True,"plaintextAcknowledged":True})
+        c=tg.dispatch("telegram.configure",{**cfg,"plaintextAcknowledged":True})
+        self.assertFalse(c["encryptionEnabled"])
+        self.assertTrue(c["plaintextAcknowledged"])
+        self.assertFalse(c["verified"])
+        self.assertFalse(c["scheduleEnabled"])
+
+    def test_legacy_config_remains_encrypted(self):
+        self.configure()
+        c=tg.load()
+        self.assertTrue(c["encryptionEnabled"])
+        c.pop("encryptionEnabled");c.pop("plaintextAcknowledged")
+        tg.save(c)
+        self.assertTrue(tg.load()["encryptionEnabled"])
+
+    def test_plaintext_send_requires_ack_and_reverification(self):
+        self.confirm()
+        cfg={**CFG,"recipient":"","encryptionEnabled":False,"plaintextAcknowledged":True}
+        c=tg.dispatch("telegram.configure",cfg)
+        self.assertFalse(c["verified"])
+        source=self.dir/"backup";source.write_bytes(b"SYNTHETIC TEST");source.chmod(0o600)
+        entry={"sizeBytes":14,"sha256":hashlib.sha256(b"SYNTHETIC TEST").hexdigest()}
+        with patch.object(tg,"call",return_value={"chat":{"id":int(CHAT)},"message_id":1}):
+            tg.dispatch("telegram.test",{})
+        state=tg.load();paths=[]
+        def fake_call(c,method,fields):
+            target=Path(fields["document"].split(";")[0][1:]); paths.append(target)
+            self.assertEqual(target.read_bytes(),b"SYNTHETIC TEST")
+            return {"document":{"file_name":BACKUP,"file_size":14}}
+        with patch.object(tg.backup,"_metadata",return_value=entry),patch.object(tg.backup,"resolve_backup",return_value=source),patch.object(tg,"call",side_effect=fake_call):
+            self.assertFalse(tg.send_archive(state,BACKUP)["encrypted"])
+            state["plaintextAcknowledged"]=False
+            with self.assertRaises(ValueError):tg.send_archive(state,BACKUP)
+        self.assertFalse(paths[0].exists())
+
     def test_verification_schedule_and_change_revokes(self):
         self.assertTrue(self.confirm()["verified"])
         status=tg.dispatch("telegram.configure",{**CFG,"token":None,"scheduleEnabled":True})
@@ -87,7 +130,7 @@ class TelegramTests(unittest.TestCase):
         self.assertNotIn("ssh",tg.REMOTE_CODE.splitlines()[1])
         self.assertIn("('api.telegram.org',443)",tg.REMOTE_CODE)
     def test_curl_secret_stdin_only_and_chat_match(self):
-        c=tg.load();c.update(CFG);c["proxy"]={**EXTERNAL,"enabled":True}
+        c=tg.load();c.update(CFG);c["encryptionEnabled"]=True;c["proxy"]={**EXTERNAL,"enabled":True}
         response=json.dumps({"ok":True,"result":{"chat":{"id":int(CHAT)},"message_id":2}}).encode()
         with patch.object(tg.subprocess,"run",return_value=subprocess.CompletedProcess([],0,response)) as run:
             tg.call(c,"sendMessage",{"text":"test"})
@@ -100,7 +143,7 @@ class TelegramTests(unittest.TestCase):
         with patch.object(tg,"request",return_value={"chat":{"id":123},"message_id":1}):
             self.assertRaises(ValueError,tg.call,c,"sendMessage",{"text":"test"})
     def test_no_upload_without_verified_or_oversize_or_bad_digest(self):
-        c=tg.load();c.update(CFG)
+        c=tg.load();c.update(CFG);c["encryptionEnabled"]=True
         with patch.object(tg,"call") as call:
             self.assertRaises(ValueError,tg.send_archive,c,BACKUP)
             c["verified"]=True
@@ -112,7 +155,7 @@ class TelegramTests(unittest.TestCase):
             call.assert_not_called()
             self.assertEqual(source.read_bytes(),b"SECRET")
     def test_encrypt_then_send_only_ciphertext_and_cleanup(self):
-        c=tg.load();c.update(CFG);c["verified"]=True
+        c=tg.load();c.update(CFG);c["encryptionEnabled"]=True;c["verified"]=True
         source=self.dir/"backup";source.write_bytes(b"SECRET");source.chmod(0o600)
         entry={"sizeBytes":6,"sha256":hashlib.sha256(b"SECRET").hexdigest()}
         paths=[]
@@ -133,7 +176,7 @@ class TelegramTests(unittest.TestCase):
             self.assertTrue(tg.send_archive(c,BACKUP)["encrypted"])
         self.assertFalse(paths[0].exists());self.assertEqual(source.read_bytes(),b"SECRET")
     def test_failed_encryption_never_calls_telegram(self):
-        c=tg.load();c.update(CFG);c["verified"]=True
+        c=tg.load();c.update(CFG);c["encryptionEnabled"]=True;c["verified"]=True
         source=self.dir/"backup";source.write_bytes(b"SECRET");source.chmod(0o600)
         entry={"sizeBytes":6,"sha256":hashlib.sha256(b"SECRET").hexdigest()}
         with patch.object(tg.backup,"_metadata",return_value=entry),patch.object(tg.backup,"resolve_backup",return_value=source),patch.object(tg.subprocess,"run",return_value=subprocess.CompletedProcess([],1)),patch.object(tg,"call") as call:
