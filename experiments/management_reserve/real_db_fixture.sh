@@ -24,7 +24,13 @@ cleanup() {
       echo "=== node$i status ==="; docker logs --tail 30 "rwx-node-real$i" 2>&1 || true
       systemctl status --no-pager "rwx-management-lab@$(uuid "$i")" 2>&1 | tail -20 || true
       tail -20 "$root/ssh$i.log" || true
+      docker exec "rwx-node-real$i" cat /tmp/rwx-data.log 2>&1 || true
+      ip netns exec "rwx-node$i-real" ss -ltn 2>&1 || true
+      ip netns exec "rwx-node$i-real" nft list ruleset 2>&1 | tail -80 || true
     done
+    docker logs --tail 50 rwx-data-client-real 2>&1 || true
+    ip netns exec rwx-backend-real ss -ltn 2>&1 || true
+    ip netns exec rwx-panel-real nft list ruleset 2>&1 || true
   fi
   for i in 1 2; do
     systemctl stop "rwx-management-lab@$(uuid "$i")" 2>/dev/null || true
@@ -227,12 +233,12 @@ echo RFC1918_BROKER_FIREWALL_REJECTS_OTHER_SOURCE
 # the fixture subscriber. Standalone Xray processes are distinct from the
 # fixed management port and we don't claim panel-issued subscription rendering.
 for i in 1 2; do
-  jq -n '{log:{loglevel:"warning"},inbounds:[{listen:"0.0.0.0",tag:"DATA",port:14443,protocol:"vless",settings:{clients:[{id:"aaaaaaaa-1111-4111-8111-000000000001"}],decryption:"none"},streamSettings:{network:"tcp",security:"none"}}],outbounds:[{tag:"direct",protocol:"freedom"}]}' > "$root/xray-node$i.json"
+  jq -n '{log:{loglevel:"info"},inbounds:[{listen:"0.0.0.0",tag:"DATA",port:14443,protocol:"vless",settings:{clients:[{id:"aaaaaaaa-1111-4111-8111-000000000001"}],decryption:"none"},streamSettings:{network:"tcp",security:"none"}}],outbounds:[{tag:"direct",protocol:"freedom"}]}' > "$root/xray-node$i.json"
   docker cp "$root/xray-node$i.json" "rwx-node-real$i:/tmp/rwx-fixture-data.json"
-  docker exec -d "rwx-node-real$i" /usr/local/bin/xray run -config /tmp/rwx-fixture-data.json
+  docker exec -d "rwx-node-real$i" sh -c 'exec /usr/local/bin/xray run -config /tmp/rwx-fixture-data.json >/tmp/rwx-data.log 2>&1'
 done
 cat > "$root/xray-client.json" <<'JSON'
-{"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","tag":"n1","port":10901,"protocol":"socks","settings":{"auth":"noauth"}},{"listen":"127.0.0.1","tag":"n2","port":10902,"protocol":"socks","settings":{"auth":"noauth"}}],"outbounds":[{"tag":"to1","protocol":"vless","settings":{"vnext":[{"address":"10.219.1.2","port":14443,"users":[{"id":"aaaaaaaa-1111-4111-8111-000000000001","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"to2","protocol":"vless","settings":{"vnext":[{"address":"10.219.2.2","port":14443,"users":[{"id":"aaaaaaaa-1111-4111-8111-000000000001","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}}],"routing":{"rules":[{"type":"field","inboundTag":["n1"],"outboundTag":"to1"},{"type":"field","inboundTag":["n2"],"outboundTag":"to2"}]}}
+{"log":{"loglevel":"info"},"inbounds":[{"listen":"127.0.0.1","tag":"n1","port":10901,"protocol":"socks","settings":{"auth":"noauth"}},{"listen":"127.0.0.1","tag":"n2","port":10902,"protocol":"socks","settings":{"auth":"noauth"}}],"outbounds":[{"tag":"to1","protocol":"vless","settings":{"vnext":[{"address":"10.219.1.2","port":14443,"users":[{"id":"aaaaaaaa-1111-4111-8111-000000000001","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}},{"tag":"to2","protocol":"vless","settings":{"vnext":[{"address":"10.219.2.2","port":14443,"users":[{"id":"aaaaaaaa-1111-4111-8111-000000000001","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"none"}}],"routing":{"rules":[{"type":"field","inboundTag":["n1"],"outboundTag":"to1"},{"type":"field","inboundTag":["n2"],"outboundTag":"to2"}]}}
 JSON
 docker run -d --network container:rwx-pg-real --name rwx-data-client-real --entrypoint /usr/local/bin/xray -v "$root/xray-client.json:/tmp/rwx-data.json:ro" "$image" run -config /tmp/rwx-data.json >/dev/null
 cat > "$root/data-origin.py" <<'PY'
@@ -247,11 +253,22 @@ PY
 ip netns exec rwx-panel-real python3 "$root/data-origin.py" &
 data_probe(){
   for i in 1 2; do
-    test "$(ip netns exec rwx-backend-real curl --max-time 5 -fsS --socks5-hostname "127.0.0.1:1090$i" "http://10.219.$i.1:18080/")" = "10.219.$i.2"
+    local result
+    result=$(ip netns exec rwx-backend-real curl --noproxy "" --max-time 10 -fsS --socks5-hostname "127.0.0.1:1090$i" "http://10.219.$i.1:18080/")
+    if [ "$result" != "10.219.$i.2" ]; then echo "Unexpected fixture source node$i: $result" >&2; return 1; fi
   done
   echo ACTUAL_VLESS_FIXTURE_DATA_BOTH_NODES_UNCHANGED
 }
-sleep 2
+for i in 1 2; do
+  for j in $(seq 1 20); do
+    if ip netns exec "rwx-node$i-real" ss -H -ltn | grep -Fq ":14443" && ip netns exec rwx-backend-real ss -H -ltn | grep -Fq ":1090$i"; then break; fi
+    sleep 1
+  done
+  ip netns exec "rwx-node$i-real" ss -H -ltn | grep -F ":14443"
+  ip netns exec rwx-backend-real ss -H -ltn | grep -F ":1090$i"
+  test "$(ip netns exec "rwx-node$i-real" curl --noproxy "*" --max-time 5 -fsS "http://10.219.$i.1:18080/")" = "10.219.$i.2"
+  ip netns exec rwx-backend-real timeout 4 bash -c "exec 3<>/dev/tcp/10.219.$i.2/14443"
+done
 data_probe
 cd "$backend"
 cp "$src/backend_db_fixture.ts" .rwx-db-fixture.ts
