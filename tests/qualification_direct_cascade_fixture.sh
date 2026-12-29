@@ -24,7 +24,7 @@ cleanup_fixture() {
 # Build before isolated network exists; package downloads only on CI.
 cat > "$work/Dockerfile" <<'DOCKERFILE'
 FROM debian:13-slim
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io openssh-server curl ca-certificates openssl ufw iproute2 iptables procps && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker.io docker-cli openssh-server curl ca-certificates openssl ufw iproute2 iptables procps && rm -rf /var/lib/apt/lists/*
 CMD ["sleep","infinity"]
 DOCKERFILE
 docker build --pull -t rwx-cascade-fixture-base:local "$work"
@@ -68,9 +68,11 @@ for i in 0 1; do
  docker exec "$name" sh -ec '
    set -e
    test -z "$(ip route show default)"
+   command -v docker >/dev/null
    update-ca-certificates >/dev/null
    mkdir -p -m 700 /root/.ssh /run/sshd /var/lib/remnawave
    install -m 600 /tmp/fixture-panel.pub /root/.ssh/authorized_keys
+   rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
    ssh-keygen -A >/dev/null
    printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nPubkeyAuthentication yes\n" > /etc/ssh/sshd_config.d/99-fixture.conf
    /usr/sbin/sshd -t
@@ -90,7 +92,7 @@ for i in 0 1; do
  docker exec -d "$name" sh -ec 'exec dockerd --storage-driver=vfs --iptables=false --ip-forward=false --bridge=none --ip-masq=false >/tmp/fixture-dockerd.log 2>&1'
  ready=false
  for n in {1..60}; do if docker exec "$name" docker info >/dev/null 2>&1; then ready=true; break; fi; sleep 2; done
- if [ "$ready" != true ]; then docker exec "$name" tail -20 /tmp/fixture-dockerd.log >&2 || true; exit 1; fi
+ if [ "$ready" != true ]; then docker exec "$name" docker info >&2 || true; docker exec "$name" tail -20 /tmp/fixture-dockerd.log >&2 || true; exit 1; fi
  docker exec -i "$name" docker load -i /dev/stdin < "$work/node.tar" >/dev/null
  actual=$(docker exec "$name" docker image inspect --format '{{.Id}}' "$node_image")
  test "$actual" = sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98 || test "$actual" = sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b
