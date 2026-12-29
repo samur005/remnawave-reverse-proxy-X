@@ -83,62 +83,55 @@ jobs:
           docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p "$gw:3478:3478/udp" -e NB_SETUP_PAT_ENABLED=true -v "$dir/config.yaml:/etc/netbird/config.yaml:ro" -v "$dir/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
           for i in $(seq 1 30); do curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null && break; sleep 2; done
           curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
-          # Real second Debian 12 systemd VM, independent kernel and firewall.
+          # Actual second kernel/systemd VM built from authenticated Debian
+          # packages instead of the previously mismatched cloud qcow2.
           apt-get update -qq
-          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils debootstrap debian-archive-keyring e2fsprogs >/dev/null
           cd "$dir"
-          image_url=https://cloud.debian.org/images/cloud/bookworm/latest
-          curl -fsS --retry 2 --max-time 180 "$image_url/debian-12-genericcloud-amd64.qcow2" -o debian-12-genericcloud-amd64.qcow2
-          curl -fsS --retry 2 --max-time 30 "$image_url/SHA512SUMS" -o SHA512SUMS
-          grep -E ' [* ]?debian-12-genericcloud-amd64\.qcow2$' SHA512SUMS | sha512sum -c -
-          qemu-img create -f qcow2 -F qcow2 -b "$dir/debian-12-genericcloud-amd64.qcow2" "$dir/guest.qcow2" 6G >/dev/null
+          rootfs="$dir/guest-root"
+          debootstrap --variant=minbase --keyring=/usr/share/keyrings/debian-archive-keyring.gpg --include=linux-image-amd64,systemd-sysv,openssh-server,python3,curl,ca-certificates,iproute2,iptables,kmod bookworm "$rootfs" https://deb.debian.org/debian >"$dir/debootstrap.log" 2>&1 || { tail -n 40 "$dir/debootstrap.log"; exit 1; }
+          # No --no-check-gpg or unsigned apt methods. debootstrap verifies the
+          # signed InRelease and matching package digests.
+          test -x "$rootfs/sbin/init"; test -x "$rootfs/usr/sbin/sshd"
+          kernel=$(find "$rootfs/boot" -maxdepth 1 -name 'vmlinuz-*' -type f | sort | tail -1)
+          initrd=$(find "$rootfs/boot" -maxdepth 1 -name 'initrd.img-*' -type f | sort | tail -1)
+          test -s "$kernel"; test -s "$initrd"
           install -d -m 700 "$dir/rr/ssh" "$dir/rr/remote-exec" "$dir/state"
           key="$dir/rr/ssh/remnawave-bridge-0123456789abcdef01234567"
           ssh-keygen -q -N '' -t ed25519 -f "$key"
-          ssh-keygen -q -N '' -t ed25519 -f "$dir/guest_host_ed25519"
-          # Pin independently generated host identity, never use trust-on-first-use.
-          printf '[%s]:22022 %s\n' "$gw" "$(cat "$dir/guest_host_ed25519.pub")" > "$dir/rr/ssh/known_hosts"
+          rm -f "$rootfs"/etc/ssh/ssh_host_*
+          ssh-keygen -q -N '' -t ed25519 -f "$rootfs/etc/ssh/ssh_host_ed25519_key"
+          printf '[%s]:22022 %s\n' "$gw" "$(cat "$rootfs/etc/ssh/ssh_host_ed25519_key.pub")" > "$dir/rr/ssh/known_hosts"
           chmod 600 "$dir/rr/ssh/known_hosts"
-          cat > "$dir/user-data" <<EOF
-          #cloud-config
-          disable_root: false
-          ssh_pwauth: false
-          ssh_deletekeys: true
-          ssh_keys:
-            ed25519_private: |
-          $(sed 's/^/      /' "$dir/guest_host_ed25519")
-            ed25519_public: $(cat "$dir/guest_host_ed25519.pub")
-          users:
-            - name: root
-              ssh_authorized_keys:
-                - $(cat "$key.pub")
-              lock_passwd: true
-          write_files:
-            - path: /etc/ssh/sshd_config.d/rwx-qual.conf
-              permissions: '0644'
-              content: |
-                PermitRootLogin prohibit-password
-                PasswordAuthentication no
-                KbdInteractiveAuthentication no
-          runcmd:
-            - ["systemctl", "restart", "ssh"]
-          EOF
-          printf 'instance-id: rwx-nb-qual-001\nlocal-hostname: rwx-nb-peer\n' > "$dir/meta-data"
-          cloud-localds "$dir/seed.img" "$dir/user-data" "$dir/meta-data"
-          chmod 600 "$dir/seed.img" "$dir/user-data" "$dir/guest_host_ed25519"
+          install -d -m 700 "$rootfs/root/.ssh"
+          install -m 600 "$key.pub" "$rootfs/root/.ssh/authorized_keys"
+          install -d -m 755 "$rootfs/etc/ssh/sshd_config.d" "$rootfs/etc/systemd/network"
+          printf 'PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nHostKey /etc/ssh/ssh_host_ed25519_key\n' > "$rootfs/etc/ssh/sshd_config.d/rwx-qual.conf"
+          printf '[Match]\nName=eth0\n[Network]\nDHCP=yes\n' > "$rootfs/etc/systemd/network/10-qual.network"
+          printf 'nameserver 10.0.2.3\n' > "$rootfs/etc/resolv.conf"
+          printf '10.0.2.2 nb-qual.test\n' >> "$rootfs/etc/hosts"
+          printf 'rwx-nb-peer\n' > "$rootfs/etc/hostname"
+          printf '/dev/vda / ext4 defaults 0 1\n' > "$rootfs/etc/fstab"
+          printf 'APT::Get::AllowUnauthenticated "false";\nAcquire::AllowInsecureRepositories "false";\n' > "$rootfs/etc/apt/apt.conf.d/99rwx-qual-auth"
+          systemctl --root="$rootfs" enable ssh.service systemd-networkd.service >/dev/null
+          # Unlock password status without allowing password or interactive SSH;
+          # generated unreachable random password is not retained or logged.
+          printf 'root:%s\n' "$(openssl rand -hex 40)" | chroot "$rootfs" chpasswd
+          install -m 644 "$dir/ca.crt" "$rootfs/usr/local/share/ca-certificates/rwx-qual-ca.crt"
+          chroot "$rootfs" update-ca-certificates >/dev/null
+          truncate -s 6G "$dir/guest.raw"
+          mkfs.ext4 -F -q -d "$rootfs" "$dir/guest.raw"
           accel=tcg; guestcpu=max
           [ ! -r /dev/kvm ] || { accel=kvm; guestcpu=host; }
-          qemu-system-x86_64 -machine "q35,accel=$accel" -m 2048 -smp 2 -cpu "$guestcpu" -nographic -display none -monitor none -serial "file:$dir/guest.serial" -daemonize -pidfile "$dir/qemu.pid" -drive "file=$dir/guest.qcow2,if=virtio,format=qcow2" -drive "file=$dir/seed.img,if=virtio,format=raw,readonly=on" -netdev "user,id=net0,hostfwd=tcp:$gw:22022-:22,hostfwd=tcp:$gw:2222-:2222" -device virtio-net-pci,netdev=net0
+          qemu-system-x86_64 -machine "q35,accel=$accel" -m 2048 -smp 2 -cpu "$guestcpu" -display none -monitor none -serial "file:$dir/guest.serial" -daemonize -pidfile "$dir/qemu.pid" -kernel "$kernel" -initrd "$initrd" -append "root=/dev/vda rw console=ttyS0 net.ifnames=0 biosdevname=0" -drive "file=$dir/guest.raw,if=virtio,format=raw" -netdev "user,id=net0,hostfwd=tcp:$gw:22022-:22,hostfwd=tcp:$gw:2222-:2222" -device virtio-net-pci,netdev=net0
           nodeip="$gw"
           printf 'host=%s\nuser=root\nport=22022\nkey=%s\n' "$nodeip" "$key" > "$dir/rr/remote-exec/fixture.target"
           chmod 600 "$dir/rr/remote-exec/fixture.target"
           ssh_vm() { ssh -p 22022 -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/rr/ssh/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 "root@$nodeip" "$@"; }
-          for i in $(seq 1 120); do ssh_vm 'test "$(cat /proc/1/comm)" = systemd && test -e /var/lib/cloud/instance/boot-finished' >/dev/null 2>&1 && break; sleep 3; done
-          ssh_vm 'test "$(cat /proc/1/comm)" = systemd && test -e /var/lib/cloud/instance/boot-finished && systemctl is-active --quiet multi-user.target' || { echo 'Real Debian systemd VM did not boot or pinned SSH unavailable'; exit 1; }
+          for i in $(seq 1 120); do ssh_vm 'test "$(cat /proc/1/comm)" = systemd && systemctl is-active --quiet ssh' >/dev/null 2>&1 && break; sleep 3; done
+          ssh_vm 'test "$(cat /proc/1/comm)" = systemd && systemctl is-active --quiet ssh && systemctl is-active --quiet multi-user.target' || { echo 'Real Debian systemd VM did not boot or pinned SSH unavailable'; tail -n 45 "$dir/guest.serial"; exit 1; }
           echo 'ACTUAL_SECOND_DEBIAN_SYSTEMD_VM_BOOT_PINNED_SSH_PASS'
-          ssh_vm 'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 curl ca-certificates iproute2 iptables kmod >/dev/null; modprobe tun; test -c /dev/net/tun'
-          ssh_vm 'install -m 644 /dev/null /usr/local/share/ca-certificates/rwx-qual-ca.crt; printf "10.0.2.2 nb-qual.test\n" >> /etc/hosts'
-          ssh_vm 'cat > /usr/local/share/ca-certificates/rwx-qual-ca.crt; update-ca-certificates >/dev/null' < "$dir/ca.crt"
+          ssh_vm 'modprobe tun; test -c /dev/net/tun; test -s /usr/local/share/ca-certificates/rwx-qual-ca.crt'
           ssh_vm "curl --noproxy '*' -fsS --max-time 8 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null"
           ssh_vm 'systemd-run --unit=rwx-nb-test-http --collect /usr/bin/python3 -m http.server 2222 --bind 0.0.0.0 >/dev/null; systemctl is-active --quiet rwx-nb-test-http'
           cd "$src"
