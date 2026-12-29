@@ -179,3 +179,5 @@ jobs:
           print("ACTUAL_TWO_PEER_OVERLAY_AND_PUBLIC_TCP_FROM_RC6_PASS")
           PY
           FIXTURE
+
+# Rerun after account email verification (2026-12-29 UTC).
