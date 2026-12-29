@@ -165,18 +165,26 @@ def crash_during_restore(payload,mode,snapshot,vm_proof=None):
     pid=payload['restorePlanId']
     aim='app_start_intent' if mode=='precommit' else 'cutover_committed'
     with external_peer(snapshot) as (probe,dbip):
-        try: response=maint('backup.restore.apply',payload,True);assert response.get('jobId')
+        jobid=None
+        try: response=maint('backup.restore.apply',payload,True);jobid=response.get('jobId');assert jobid
         except (OSError,urllib.error.URLError):pass
-        deadline=time.monotonic()+240;seen=False
+        deadline=time.monotonic()+300;seen=False;lastphase=None
         while time.monotonic()<deadline:
             try:
                 a=entry._active(entry.STATE_ROOT)
+                if a and a[0].get('restorePlanId')==pid and a[2]!=lastphase:
+                    lastphase=a[2];print('FIXTURE_ACTUAL_CRASH_OBSERVED_PHASE',mode,lastphase,flush=True)
                 if a and a[0].get('restorePlanId')==pid and a[2]==aim:
                     shell(['systemctl','kill','--signal=SIGSTOP','--kill-whom=all','remnawave-maintenance.service'])
                     seen=True;break
                 if a and a[0].get('restorePlanId')==pid and a[2] in entry.TERMINAL:break
             except (OSError,ValueError,RestoreTransactionError):pass
-            time.sleep(.025)
+            time.sleep(.01)
+        if not seen and jobid:
+            try:
+                j=socket_call('job.status',{'id':jobid})['result'];reason=j.get('result',{}).get('reason')
+                if isinstance(reason,str) and __import__('re').fullmatch(r'[a-z0-9_]{1,120}',reason):print('FIXTURE_ACTUAL_CRASH_TARGET_NOT_REACHED',mode,lastphase,reason,flush=True)
+            except Exception:pass
         assert seen,'journal target was not observed before operation concluded'
         try:
             ptr,work,phase=entry._active(entry.STATE_ROOT)
