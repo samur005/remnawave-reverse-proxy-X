@@ -136,23 +136,28 @@ def external_peer(snapshot):
     net='10.250.254.0/30'
     assert not shell(['ip','netns','list'])
     assert not shell(['ip','route','show',net])
-    rules=[['iptables','-I','FORWARD','1','-i',v,'-o',bridge,'-j','ACCEPT'],['iptables','-I','FORWARD','1','-i',bridge,'-o',v,'-j','ACCEPT']]
+    rules=[(['iptables','-I','FORWARD','1','-i',v,'-o',bridge,'-j','ACCEPT'],['iptables','-D','FORWARD','-i',v,'-o',bridge,'-j','ACCEPT']),(['iptables','-I','FORWARD','1','-i',bridge,'-o',v,'-j','ACCEPT'],['iptables','-D','FORWARD','-i',bridge,'-o',v,'-j','ACCEPT'])]
     installed=[]
     try:
         shell(['ip','netns','add',ns]);shell(['ip','link','add',v,'type','veth','peer','name',p])
         shell(['ip','link','set',p,'netns',ns]);shell(['ip','addr','add','10.250.254.1/30','dev',v]);shell(['ip','link','set',v,'up'])
         shell(['ip','-n',ns,'addr','add','10.250.254.2/30','dev',p]);shell(['ip','-n',ns,'link','set',p,'up']);shell(['ip','-n',ns,'link','set','lo','up'])
         shell(['ip','-n',ns,'route','add',snapshot['network']['subnet'],'via','10.250.254.1'])
-        for rule in rules: shell(rule);installed.append(rule)
         dbip=json.loads(shell(['docker','inspect','remnawave-db']))[0]['NetworkSettings']['Networks']['remnawave-network']['IPAddress']
+        # Docker 29 blocks direct routing in raw PREROUTING before FORWARD.
+        # Narrow positive-control exception solely for disposable peer's DB port.
+        args=['-i',v,'-d',dbip,'-p','tcp','--dport','5432','-j','ACCEPT']
+        rules.insert(0,(['iptables','-t','raw','-I','PREROUTING','1',*args],['iptables','-t','raw','-D','PREROUTING',*args]))
+        for add,delete in rules: shell(add);installed.append(delete)
         def probe():
             return subprocess.run(['ip','netns','exec',ns,'python3','-c','import socket,sys; socket.create_connection((sys.argv[1],5432),timeout=1).close()',dbip],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3).returncode==0
-        assert probe() and connect(dbip,5432) and connect('127.0.0.1',6767),'fixture baseline peer/direct/published connection not established'
+        baseline=(probe(),connect(dbip,5432),connect('127.0.0.1',6767))
+        print('FIXTURE_PEER_DIRECT_PUBLISHED_POSITIVE_CONTROL',*baseline,flush=True)
+        assert all(baseline),'fixture baseline peer/direct/published connection not established'
         print('FIXTURE_EXTERNAL_PEER_BASELINE_ACTUALLY_CONNECTED',flush=True)
         yield probe,dbip
     finally:
-        for rule in reversed(installed):
-            delete=rule[:];delete[1]='-D';del delete[3];shell(delete)
+        for delete in reversed(installed):shell(delete)
         subprocess.run(['ip','link','del',v],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         subprocess.run(['ip','netns','del',ns],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
