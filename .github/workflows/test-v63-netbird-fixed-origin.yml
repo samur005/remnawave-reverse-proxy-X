@@ -80,6 +80,10 @@ jobs:
           https://nb-qual.test {
             bind 192.0.2.10
             tls /fixture/server.crt /fixture/server.key
+            log {
+              output stdout
+              format json
+            }
             @grpc header Content-Type application/grpc*
             reverse_proxy @grpc h2c://127.0.0.1:18081
             reverse_proxy 127.0.0.1:18081
@@ -247,7 +251,7 @@ jobs:
           assert pid.isdigit() and int(pid)>1
           private_hosts=subprocess.check_output(['nsenter','-t',pid,'-m','cat','/etc/hosts'],text=True)
           assert '192.0.2.10 nb-qual.test' in private_hosts and '192.0.2.11 nb-qual.test' not in private_hosts
-          trace=subprocess.Popen(['strace','-f','-p',pid,'-e','trace=connect','-o',str(d/'daemon.connect')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          trace=subprocess.Popen(['strace','-f','-p',pid,'-e','trace=connect,setsockopt,getsockopt','-o',str(d/'daemon.connect')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           try:
               p=subprocess.run(['/bin/sh','-s'],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=65)
           finally:
@@ -270,6 +274,45 @@ jobs:
                   if count:print('JOIN_FILE_LOG_CATEGORY',category,count)
               conn=(d/'daemon.connect').read_text(errors='replace') if (d/'daemon.connect').exists() else ''
               print('DAEMON_CONNECT_SYSCALLS',conn.count('connect('),'APPROVED_IP',conn.count('192.0.2.10'),'DENIED_FIXTURE_IP',conn.count('192.0.2.11'),'LOOPBACK',conn.count('127.0.0.'))
+              for line in conn.splitlines():
+                  pass
+              trace_lines=conn.splitlines()
+              for name,predicate in {
+                  'TCP_443_CONNECT':lambda x:'connect(' in x and 'htons(443)' in x,
+                  'DNS_53_CONNECT':lambda x:'connect(' in x and 'htons(53)' in x,
+                  'SO_MARK_CALL':lambda x:'setsockopt(' in x and 'SO_MARK' in x,
+                  'SO_MARK_DENIED':lambda x:'setsockopt(' in x and 'SO_MARK' in x and ('EPERM' in x or 'EACCES' in x),
+                  'CONNECT_REFUSED':lambda x:'connect(' in x and 'ECONNREFUSED' in x,
+                  'CONNECT_INPROGRESS':lambda x:'connect(' in x and 'EINPROGRESS' in x,
+                  'CONNECT_DENIED':lambda x:'connect(' in x and ('EPERM' in x or 'EACCES' in x),
+                  'SO_ERROR_NONZERO':lambda x:'getsockopt(' in x and 'SO_ERROR' in x and ('ECONNREFUSED' in x or 'EPERM' in x or 'EACCES' in x or 'ETIMEDOUT' in x),
+              }.items():
+                  print('EXACT_SYSCALL_CLASS',name,sum(predicate(x) for x in trace_lines))
+              for name,terms in {
+                  'MARK_PERMISSION':['so_mark','operation not permitted'],
+                  'SOCKET_PERMISSION':['setsockopt','operation not permitted'],
+                  'DIALER_PERMISSION':['nbnet.newdialer().dialcontext','operation not permitted'],
+                  'DIALER_LOOKUP':['nbnet.newdialer().dialcontext','lookup'],
+                  'DIAL_CONTEXT_TIMEOUT':['dial context','context deadline'],
+                  'MANAGEMENT_REGISTER_DENIED':['permissiondenied','register'],
+                  'TLS_CERTIFICATE_ERROR':['x509','certificate'],
+                  'TLS_HANDSHAKE_ERROR':['tls','handshake'],
+              }.items():
+                  print('EXACT_CLIENT_LOG_CLASS',name,sum(all(t in line for t in terms) for line in log.splitlines()))
+              caddy=subprocess.run(['docker','logs','rwx-nb-proxy'],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10).stdout.decode('utf-8','replace')
+              stats={'tls_handshake_errors':0,'get_server_key':0,'login':0,'signal':0,'relay':0,'management_other':0}
+              for line in caddy.splitlines():
+                  try: event=json.loads(line)
+                  except ValueError:continue
+                  message=str(event.get('msg','')).lower()
+                  if 'tls handshake' in message and 'error' in message:stats['tls_handshake_errors']+=1
+                  req=event.get('request') or {}; uri=str(req.get('uri','')).lower()
+                  if 'getserverkey' in uri:stats['get_server_key']+=1
+                  elif '/login' in uri:stats['login']+=1
+                  elif 'signalexchange' in uri:stats['signal']+=1
+                  elif '/relay' in uri:stats['relay']+=1
+                  elif 'managementservice' in uri:stats['management_other']+=1
+              for name,count in stats.items():print('EXACT_SERVER_HANDSHAKE_CLASS',name,count)
               original=socket.getaddrinfo
               def fixture_getaddrinfo(host,*args,**kwargs):
                   return original(ip if host=='nb-qual.test' else host,*args,**kwargs)
