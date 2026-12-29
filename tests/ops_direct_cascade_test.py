@@ -8,13 +8,31 @@ from ops_bridge_test import FakePanel,E,X,EP,XP,EI,XI,H,S1,S2,U
 HX=U(20); ID='b'*32; PRIVATE='A'*43; PUBLIC='B'*43
 SPEC={'entryUuid':E,'exitUuid':X,'sourceHostUuid':H,'exitSourceHostUuid':HX,'clientPort':9443,'bridgePort':14443,'mode':'direct','remark':'Direct fixture','squadUuids':[S1,S2]}
 
+class DirectPanel(FakePanel):
+    def __init__(self):
+        super().__init__();self.wrong_ordinary_uuid=False
+    def request(self,method,path,body=None,missing=False):
+        if path.startswith("subscriptions/by-short-uuid/") and method=="GET":
+            self.calls.append((method,path,None))
+            short=path.split("/")[2]; user=next(v for v in self.us.values() if v["shortUuid"]==short)
+            include_hidden=path.endswith("?withDisabledHosts=true")
+            result=[]
+            for host in self.hs.values():
+                allowed=host.get("internalSquads",{})
+                if allowed.get("mode")!="ALLOW_ONLY" or not set(allowed.get("squads",[])).intersection(user["activeInternalSquads"]):continue
+                if (host.get("isHidden") or host.get("isDisabled")) and not include_hidden:continue
+                vless_uuid=U(999) if self.wrong_ordinary_uuid and user["username"].startswith("rwx_do_") else user["vlessUuid"]
+                result.append({"metadata":{"uuid":host["uuid"]},"address":host["address"],"port":host["port"],"protocol":"vless","transport":"tcp","security":"reality","protocolOptions":{"id":vless_uuid,"flow":"xtls-rprx-vision","encryption":"none"},"securityOptions":{"serverName":"test.example","publicKey":"fixture-public","fingerprint":"chrome","shortId":"ab"}})
+            return {"resolvedProxyConfigs":result}
+        return super().request(method,path,body,missing)
+
 def panel():
-    p=FakePanel();p.hs[HX]={**p.hs[H],'uuid':HX,'remark':'Exit source','address':'9.9.9.9','inbound':{'configProfileUuid':XP,'configProfileInboundUuid':XI},'nodes':[X]}
+    p=DirectPanel();p.hs[HX]={**p.hs[H],'uuid':HX,'remark':'Exit source','address':'9.9.9.9','inbound':{'configProfileUuid':XP,'configProfileInboundUuid':XI},'nodes':[X]}
     for pid in (EP,XP):p.ps[pid]['config']['inbounds'][0]['streamSettings']['realitySettings'].update(serverNames=['test.example.com'],target='test.example.com:443')
     return p
 
 class Remote:
-    def __init__(self):self.rules=set();self.probes=[];self.fail=None
+    def __init__(self,p):self.panel=p;self.rules=set();self.probes=[];self.member_credentials=[];self.fail=None
     def factory(self,address,configured_address=None):
         f=self
         class R:
@@ -35,12 +53,23 @@ class Remote:
                 else:
                     assert server['address']=='8.8.8.8' and server['port']==SPEC['clientPort']
                     phase='client'
+                    uid=server['users'][0]['id']
+                    user=next(u for u in f.panel.us.values() if u['vlessUuid']==uid)
+                    if user['username'].startswith('rwx_do_'):
+                        assert user['activeInternalSquads']==[S1]
+                        host=next(h for h in f.panel.hs.values() if h.get('internalSquads',{}).get('squads')==SPEC['squadUuids'])
+                        assert host['isHidden']==host['isDisabled']
+                        phase='ordinary_hidden' if host['isHidden'] else 'ordinary_published'
+                        assert all(not u['username'].startswith('rwx_dt_') for u in f.panel.us.values())
+                        f.member_credentials.append(uid)
+                    else:
+                        assert user['username'].startswith('rwx_dt_')
                 f.probes.append(phase)
                 if f.fail==phase:raise b.BridgeError('fixture probe failure')
         return R()
 class Tests(unittest.TestCase):
     def setUp(self):
-        self.p=panel();self.remote=Remote();self.old=self.p.state();self.tmp=tempfile.TemporaryDirectory();self.dir=Path(self.tmp.name)
+        self.p=panel();self.remote=Remote(self.p);self.old=self.p.state();self.tmp=tempfile.TemporaryDirectory();self.dir=Path(self.tmp.name)
         self.wait=patch.object(b,'wait_probe',lambda fn,msg,attempts=4:fn());self.wait.start()
         self.backup=lambda:{'status':'ok','pgRestoreList':True,'backup':{'id':'fixture'}}
     def tearDown(self):self.wait.stop();self.tmp.cleanup()
@@ -69,7 +98,7 @@ class Tests(unittest.TestCase):
         self.assertEqual([rule['outboundTag'] for rule in e['routing']['rules'] if rule.get('inboundTag')==[names['entryTag']]][-1],names['outboundTag'])
     def test_success_and_status(self):
         result=self.create();self.assertEqual(result['status'],'ok',result);self.assertTrue(result['directProbe'] and result['vlessProbe'])
-        self.assertEqual(self.remote.probes,['direct','client','direct']);self.assertEqual(len(self.remote.rules),2)
+        self.assertEqual(self.remote.probes,['direct','client','ordinary_hidden','direct','ordinary_published']);self.assertEqual(len(set(self.remote.member_credentials)),1);self.assertEqual(len(self.remote.rules),2)
         self.assertIn(('9.9.9.9',SPEC['bridgePort'],'8.8.8.8','tcp','rwx-bridge-'+result['operationId']+'-exit-tcp'),self.remote.rules)
         self.assertEqual(self.p.hs[H],self.old[2][H]);self.assertEqual(self.p.hs[HX],self.old[2][HX]);self.assertEqual(len(self.p.us),1)
         self.assertEqual(self.p.hs[result['hostUuid']]['internalSquads'],{'mode':'ALLOW_ONLY','squads':[S1,S2]})
@@ -80,8 +109,22 @@ class Tests(unittest.TestCase):
         self.backup=lambda:{'status':'ok','pgRestoreList':False}
         result=self.create();self.assertEqual(result['status'],'error');self.assertEqual(result['rollback'],'complete');self.assertEqual(self.p.state(),self.old);self.assertFalse(self.remote.rules);self.assertFalse(self.p.calls)
     def test_probe_failure_rolls_back(self):
-        for phase in ('direct','client'):
-            self.remote.fail=phase;result=self.create();self.assertEqual(result['status'],'error',result);self.assertEqual(result['rollback'],'complete',result);self.assertEqual(self.p.state(),self.old);self.assertFalse(self.remote.rules)
+        for phase in ('direct','client','ordinary_hidden','ordinary_published'):
+            start=len(self.p.calls);self.remote.fail=phase;result=self.create();self.assertEqual(result['status'],'error',result);self.assertEqual(result['rollback'],'complete',result);self.assertEqual(self.p.state(),self.old);self.assertFalse(self.remote.rules)
+            calls=self.p.calls[start:]
+            if phase!='ordinary_published':
+                self.assertFalse(any(m=='PATCH' and p=='hosts' and b.get('isDisabled') is False for m,p,b in calls))
+            else:
+                self.assertTrue(any(m=='PATCH' and p=='hosts' and b.get('isDisabled') is False for m,p,b in calls))
+                self.assertTrue(any(m=='PATCH' and p=='hosts' and b.get('isDisabled') is True and b.get('isHidden') is True for m,p,b in calls))
+    def test_ordinary_member_preexists_attachment_and_wrong_credential_never_publishes(self):
+        self.p.wrong_ordinary_uuid=True
+        result=self.create();self.assertEqual(result['status'],'error',result);self.assertEqual(result['stage'],'ordinary_member_hidden_probe');self.assertEqual(result['rollback'],'complete')
+        self.assertEqual(self.p.state(),self.old);self.assertFalse(self.remote.rules)
+        ordinary_create=next(i for i,(m,p,b) in enumerate(self.p.calls) if m=='POST' and p=='users' and b['username'].startswith('rwx_do_'))
+        attach=next(i for i,(m,p,b) in enumerate(self.p.calls) if m=='PATCH' and p=='internal-squads')
+        self.assertLess(ordinary_create,attach)
+        self.assertFalse(any(m=='PATCH' and p=='hosts' and b.get('isDisabled') is False for m,p,b in self.p.calls))
     def test_lost_publish_reply_rolls_back(self):
         self.p.fail_publish=True;result=self.create();self.assertEqual(result['rollback'],'complete',result);self.assertEqual(self.p.state(),self.old);self.assertFalse(self.remote.rules)
     def test_stale_plan_refuses(self):
