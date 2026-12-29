@@ -34,7 +34,7 @@ class TestDaemon(unittest.TestCase):
         self.assertTrue(c.ACTIONS <= set(supported))
         self.assertTrue(c.ACTIONS <= d.ASYNC)
         self.assertTrue(all(d.DELEGATES[a] is c.dispatch_registered for a in c.ACTIONS))
-        self.assertFalse(any(a.startswith(("tunnels.direct.","tunnels.management.")) for a in supported))
+        self.assertFalse(any(a.startswith("tunnels.management.") for a in supported))
         for action in ("tunnels.cascade.apply","tunnels.cascade.recover"):
             self.assertIn(action,d.MUTATE)
             self.assertFalse(self.ops.submit(action, {})["ok"])
@@ -55,22 +55,27 @@ class TestDaemon(unittest.TestCase):
             fake.assert_called_once_with(action,payload,experimental=True)
     def test_direct_cascade_gate_and_explicit_confirmation(self):
         import ops_direct_cascade as c
-        action="tunnels.direct.apply"; payload={"planId":"a"*32}
-        self.assertFalse(c.SUPPORTED)
+        import ops_reverse_cascade as r
+        supported=self.ops.submit("capabilities",{})["result"]["supportedActions"]
+        self.assertEqual(c.SUPPORTED,c.ACTIONS)
+        self.assertTrue(c.ACTIONS <= set(supported))
+        self.assertTrue(r.ACTIONS <= set(supported))
+        self.assertTrue(c.ACTIONS <= d.ASYNC)
+        self.assertTrue(all(d.DELEGATES[a] is c.dispatch_registered for a in c.ACTIONS))
+        self.assertFalse(any(a.startswith("tunnels.management.") for a in supported))
         self.assertTrue({"tunnels.direct.apply","tunnels.direct.recover"} <= d.MUTATE)
-        self.assertNotIn(action,self.ops.submit("capabilities",{})["result"]["supportedActions"])
-        self.assertFalse(self.ops.submit(action,payload,True)["ok"])
-        with patch.object(c,"SUPPORTED",frozenset({action})), \
-             patch.object(c,"dispatch",return_value={"status":"ok"}) as fake, \
-             patch.object(d,"SUPPORTED",d.SUPPORTED|{action}), \
-             patch.dict(d.DELEGATES,{action:c.dispatch_registered}):
-            self.assertFalse(self.ops.submit(action,payload)["ok"])
-            fake.assert_not_called()
-            job=self.ops.submit(action,payload,True)["result"]["jobId"]
-            self.ops.work_one(False)
-            self.assertEqual(self.ops.submit("job.status",{"id":job})["result"]["result"],{"status":"ok"})
-            fake.assert_called_once_with(action,payload,experimental=True)
-        self.assertFalse(self.ops.submit(action,payload,True)["ok"])
+        self.assertFalse(self.ops.submit("tunnels.direct.shell",{},True)["ok"])
+        with self.assertRaises(ValueError):
+            c.dispatch_registered("tunnels.direct.shell",{})
+        for action,payload in (("tunnels.direct.apply",{"planId":"a"*32}),("tunnels.direct.recover",{"operationId":"b"*32})):
+            with patch.object(c,"dispatch",return_value={"status":"ok"}) as fake:
+                self.assertFalse(self.ops.submit(action,payload)["ok"])
+                fake.assert_not_called()
+                job=self.ops.submit(action,payload,True)["result"]["jobId"]
+                self.ops.work_one(False)
+                self.assertEqual(self.ops.submit("job.status",{"id":job})["result"]["result"],{"status":"ok"})
+                fake.assert_called_once_with(action,payload,experimental=True)
+        self.assertTrue(self.ops.pending.empty())
     def test_confirm_required_and_persist(self):
         self.assertFalse(self.ops.submit("backup.create",{})["ok"])
         self.assertFalse(self.ops.submit("bridge.apply",{"planId":"0"*32})["ok"])

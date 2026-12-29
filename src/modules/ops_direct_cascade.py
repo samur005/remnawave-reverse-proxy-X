@@ -19,7 +19,7 @@ import ops_reverse_cascade as r
 
 ACTIONS = frozenset("tunnels.direct."+x for x in ("catalog","plan","apply","status","recover"))
 # Release gate: enable only after end-to-end remote qualification, not via a request.
-SUPPORTED = frozenset()
+SUPPORTED = ACTIONS
 STATE_DIR = Path("/var/lib/remnawave-maintenance/direct-cascades")
 PLAN_TTL = 300
 ID = r.ID
@@ -181,6 +181,25 @@ def apply(panel,spec,snap,egress,remote_entry,remote_exit,journal,backup_create=
             remote_exit.probe(config,egress["exit"])
         b.wait_probe(client_probe,"Тестовая подписка не подтвердила прямой каскад.")
 
+        # This user is an ordinary member of an existing selected squad,
+        # not a member of the temporary isolated test squad. Creating it
+        # before the membership change exercises the same asynchronous
+        # profile/user admission path as a pre-existing subscriber.
+        journal.stage("prepare_member_probe")
+        member_squad=spec["squadUuids"][0]
+        member_name="rwx_do_"+suffix
+        member_user,member_item=b.create_user(panel,journal,member_name,member_squad,"RWX direct ordinary probe "+ident)
+        member_uuid=b.uid(member_user["vlessUuid"])
+        member_short=member_user.get("shortUuid")
+        require(isinstance(member_short,str) and re.fullmatch(r"[A-Za-z0-9_-]{6,128}",member_short),"Некорректный ID подписки обычного участника.")
+        def member_identity():
+            current=panel.user(member_name)
+            require(current and current.get("description")==member_item["description"] and
+                    b.uid(current["vlessUuid"])==member_uuid and current.get("shortUuid")==member_short and
+                    b.ids(current.get("activeInternalSquads",[]))==[member_squad],
+                    "Не подтверждена изоляция тестового обычного участника.")
+        member_identity()
+
         journal.stage("attach_squads")
         final={"mode":"ALLOW_ONLY","squads":spec["squadUuids"]}
         panel.request("PATCH","hosts",{"uuid":host_uuid,"internalSquads":final,"isDisabled":True,"isHidden":True})
@@ -194,6 +213,35 @@ def apply(panel,spec,snap,egress,remote_entry,remote_exit,journal,backup_create=
         journal.stage("cleanup_probe")
         for item in (test_user_item,test_sq_item):
             b.clean_created(panel,item); journal.update(item,undone=True)
+
+        def member_probe(hidden):
+            # The raw API selects the exact host for this ordinary member.
+            # Hidden inclusion affects only the admin export, not the real
+            # Xray authentication: test the returned ordinary VLESS UUID.
+            member_identity()
+            current=panel.host(host_uuid)
+            require(current and current.get("isDisabled") is hidden and current.get("isHidden") is hidden and
+                    current.get("internalSquads",{}).get("mode")=="ALLOW_ONLY" and
+                    sorted(current["internalSquads"]["squads"])==spec["squadUuids"] and
+                    current.get("inbound",{}).get("configProfileInboundUuid")==entry_in,
+                    "Хост или доступ сквадов изменились.")
+            for selected in snap["squads"]:
+                active=panel.squad(selected["uuid"])
+                require(active and b.ids(active["inbounds"])==sorted(selected["inbounds"]+[entry_in]),
+                        "Состав сквада изменился во время проверки.")
+            raw=panel.request("GET","subscriptions/by-short-uuid/"+member_short+"/raw"+
+                              ("?withDisabledHosts=true" if hidden else ""))
+            config=b.user_probe_config(raw,host_uuid,snap["entry"]["address"],spec["clientPort"])
+            require(config["settings"]["vnext"][0]["users"][0]["id"]==member_uuid,
+                    "Подписка вернула не UUID обычного участника.")
+            remote_exit.probe(config,egress["exit"])
+
+        # PATCH of an internal squad only enqueues profile application;
+        # panel DB state / isConnected do not establish node admission.
+        # Keep the host hidden until the selected ordinary member truly
+        # authenticates and reaches the exit after isolated squad cleanup.
+        journal.stage("ordinary_member_hidden_probe")
+        b.wait_probe(lambda:member_probe(True),"Обычный участник сквада не прошёл проверку до публикации.",attempts=6)
 
         journal.stage("publish")
         # Check the direct path again immediately before publication.
@@ -209,6 +257,12 @@ def apply(panel,spec,snap,egress,remote_entry,remote_exit,journal,backup_create=
                 sorted(published["internalSquads"]["squads"])==spec["squadUuids"] and
                 published.get("inbound",{}).get("configProfileInboundUuid")==entry_in,
                 "Не удалось подтвердить публикацию хоста.")
+        journal.stage("ordinary_member_published_probe")
+        # Verify the same ordinary credential in the normal (not hidden)
+        # subscription. A failed verification hides and rolls back the host.
+        b.wait_probe(lambda:member_probe(False),"Опубликованная подписка обычного участника не прошла проверку.",attempts=6)
+        journal.stage("cleanup_member_probe")
+        b.clean_created(panel,member_item); journal.update(member_item,undone=True)
         journal.data.update(status="ok",stage="complete",hostUuid=host_uuid,
                             exitInboundUuid=exit_in,entryInboundUuid=entry_in,probeVerifiedAt=time.time())
         journal.save()
