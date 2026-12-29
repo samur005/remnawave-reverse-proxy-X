@@ -255,7 +255,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def log_message(self,*a):pass
 http.server.ThreadingHTTPServer(('11.50.0.1',18080),Handler).serve_forever()
 PY
-ip netns exec rwx-panel-real python3 "$root/data-origin.py" &
+ip netns exec rwx-panel-real python3 "$root/data-origin.py" > "$root/origin.log" 2>&1 &
+for j in $(seq 1 20); do
+  if ip netns exec rwx-panel-real ss -H -ltn | grep -Fq "11.50.0.1:18080"; then break; fi
+  sleep 1
+done
+ip netns exec rwx-panel-real ss -H -ltn | grep -F "11.50.0.1:18080" || { cat "$root/origin.log" >&2; exit 1; }
 data_probe(){
   for i in 1 2; do
     local result
