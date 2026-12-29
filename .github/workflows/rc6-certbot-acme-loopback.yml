@@ -1,0 +1,192 @@
+name: RC6 certificate ACME loopback qualification
+on:
+  push:
+    branches: [test/rc6-certbot-acme-loopback]
+    paths: ['.github/workflows/rc6-certbot-acme-loopback.yml']
+permissions:
+  contents: read
+jobs:
+  real-acme:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.2'
+          cache: false
+      - name: Install test-only dependencies and build exact Pebble source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends certbot iproute2 curl openssl ca-certificates
+          certbot --version
+          root="$RUNNER_TEMP/rwx-acme"
+          mkdir -p "$root"
+          curl --fail --silent --show-error --location https://codeload.github.com/letsencrypt/pebble/tar.gz/d52948ce25e7c1576bcd18ff0e20a1c24ec7c44b -o "$root/pebble.tar.gz"
+          tar -xzf "$root/pebble.tar.gz" --strip-components=1 -C "$root"
+          cd "$root"
+          go build -o "$root/pebble" ./cmd/pebble
+          go build -o "$root/challtestsrv" ./cmd/pebble-challtestsrv
+          sha256sum "$root/pebble" "$root/challtestsrv"
+      - name: Isolated real HTTP-01 ACME issue/renew and negative tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rwx-acme"
+          ns=rwx-cert-acme
+          # The namespace has no NIC besides loopback, no default route, and no access to real ACME/DNS.
+          sudo ip netns add "$ns"
+          cleanup() {
+            status=$?
+            pids=$(sudo ip netns pids "$ns" || true)
+            if [ -n "$pids" ]; then sudo kill $pids 2>/dev/null || true; fi
+            sudo ip netns del "$ns" 2>/dev/null || true
+            sudo rm -f /usr/local/share/ca-certificates/rwx-fixture-api.crt /usr/local/share/ca-certificates/rwx-fixture-stage.crt /usr/local/share/ca-certificates/rwx-fixture-prod.crt
+            sudo update-ca-certificates --fresh >/dev/null 2>&1 || true
+            echo "===== Pebble stage log (last 50 lines) ====="; tail -50 "$root/stage.log" || true
+            echo "===== Pebble production log (last 50 lines) ====="; tail -50 "$root/prod.log" || true
+            echo "===== webroot HTTP log (last 30 lines) ====="; tail -30 "$root/webroot.log" || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+          sudo ip -n "$ns" link set lo up
+          test -z "$(sudo ip -n "$ns" route show default)"
+          test "$(sudo ip -n "$ns" -o link show | wc -l)" = 1
+          sudo install -d -m 0755 "/etc/netns/$ns"
+          cat <<'HOSTS' | sudo tee "/etc/netns/$ns/hosts" >/dev/null
+          127.0.0.1 localhost rwx-acme-standalone.example.com rwx-acme-deny.example.com rwx-acme-webroot-seed.example.com rwx-acme-webroot-new.example.com rwx-acme-busy.example.com
+          ::1 localhost
+          HOSTS
+          cd "$root"
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          for kind, api, admin in [('stage',14000,15000),('prod',14001,15001)]:
+              data=json.loads(Path('test/config/pebble-config.json').read_text())
+              p=data['pebble']
+              p.update(listenAddress=f'127.0.0.1:{api}',managementListenAddress=f'127.0.0.1:{admin}',httpPort=80,domainBlocklist=['rwx-acme-deny.example.com'] if kind=='stage' else [])
+              Path(kind+'.json').write_text(json.dumps(data))
+          PY
+          sudo ip netns exec "$ns" "$root/challtestsrv" -dns01 127.0.0.1:8053 -management 127.0.0.1:8055 -http01 "" -https01 "" -tlsalpn01 "" -defaultIPv4 127.0.0.1 -defaultIPv6 "" >"$root/dns.log" 2>&1 &
+          sudo ip netns exec "$ns" env PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 "$root/pebble" -config "$root/stage.json" -strict -dnsserver 127.0.0.1:8053 >"$root/stage.log" 2>&1 &
+          sudo ip netns exec "$ns" env PEBBLE_VA_NOSLEEP=1 PEBBLE_WFE_NONCEREJECT=0 "$root/pebble" -config "$root/prod.json" -strict -dnsserver 127.0.0.1:8053 >"$root/prod.log" 2>&1 &
+          for port in 14000 14001; do
+            for i in $(seq 1 40); do
+              if sudo ip netns exec "$ns" curl --fail --silent --cacert "$root/test/certs/pebble.minica.pem" "https://localhost:$port/dir" >/dev/null; then break; fi
+              sleep 1
+            done
+            sudo ip netns exec "$ns" curl --fail --silent --show-error --cacert "$root/test/certs/pebble.minica.pem" "https://localhost:$port/dir" >/dev/null
+          done
+          sudo ip netns exec "$ns" curl --fail --silent --show-error --cacert "$root/test/certs/pebble.minica.pem" https://localhost:15000/roots/0 > "$root/stage-root.pem"
+          sudo ip netns exec "$ns" curl --fail --silent --show-error --cacert "$root/test/certs/pebble.minica.pem" https://localhost:15001/roots/0 > "$root/prod-root.pem"
+          ! cmp -s "$root/stage-root.pem" "$root/prod-root.pem"
+          # Ephemeral runner trust additions only; trap removes them. No fixture CA is installed on user systems.
+          sudo install -m 0644 "$root/test/certs/pebble.minica.pem" /usr/local/share/ca-certificates/rwx-fixture-api.crt
+          sudo install -m 0644 "$root/stage-root.pem" /usr/local/share/ca-certificates/rwx-fixture-stage.crt
+          sudo install -m 0644 "$root/prod-root.pem" /usr/local/share/ca-certificates/rwx-fixture-prod.crt
+          sudo update-ca-certificates >/dev/null
+          sudo install -d -m 0700 /var/lib/rwx-cert-acme-fixture /var/lib/rwx-cert-acme-fixture/letsencrypt /var/lib/rwx-cert-acme-fixture/state
+          sudo install -d -m 0755 /var/www/rwx-cert-acme-fixture
+          cat >"$root/proof.py" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import socket
+          import subprocess
+          import sys
+          import time
+          import tempfile
+          import ops_certificates as c
+
+          # The test switches only CA URLs and public-routability preflight, not Certbot execution,
+          # locks, file structure, plan/apply, crypto verification or rollback.
+          assert not c.SUPPORTED, 'stable gate unexpectedly open'
+          c.PROD='https://localhost:14001/dir'
+          c.STAGING='https://localhost:14000/dir'
+          root=Path('/var/lib/rwx-cert-acme-fixture/letsencrypt')
+          state=Path('/var/lib/rwx-cert-acme-fixture/state')
+          fixture=Path(sys.argv[1])
+          names={f'rwx-acme-{n}.example.com' for n in ('standalone','deny','webroot-seed','webroot-new','busy')}
+          class LocalHost(c.Host):
+              def __init__(self):super().__init__(root)
+              def http_dns(self,domains):
+                  assert set(domains)<=names, 'test cannot request any other domain'
+                  assert not self.run(['ip','route','show','default']).strip(), 'fixture escaped network namespace'
+                  answers={}
+                  for domain in domains:
+                      ips={i[4][0] for i in socket.getaddrinfo(domain,80,type=socket.SOCK_STREAM)}
+                      assert ips=={'127.0.0.1'}, ips
+                      answers[domain]=sorted(ips)
+                  return answers
+
+          def dispatch(action,payload):
+              result=c.dispatch(action,payload,directory=state,host_factory=LocalHost,experimental=True)
+              print(action, json.dumps(result,ensure_ascii=False),flush=True)
+              return result
+          def plan_apply(spec):
+              p=dispatch('certificates.plan',spec)
+              assert p['status']=='ok',p
+              return dispatch('certificates.apply',{'planId':p['planId']})
+          host=LocalHost()
+          def issued(spec, changed=True):
+              result=plan_apply(spec)
+              assert result['status']=='ok' and result['changed'] is changed and result['stagingVerified'],result
+              lineage=host.lineage(result['name'])
+              name=result['name']; live=root/'live'/name
+              assert lineage['domains']==sorted(result['domains'])
+              subprocess.run(['openssl','verify','-no-CApath','-no-CAstore','-CAfile',str(fixture/'prod-root.pem'),'-untrusted',str(live/'chain.pem'),str(live/'cert.pem')],check=True)
+              stage=subprocess.run(['openssl','verify','-no-CApath','-no-CAstore','-CAfile',str(fixture/'stage-root.pem'),'-untrusted',str(live/'chain.pem'),str(live/'cert.pem')],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              assert stage.returncode!=0,'staging CA certificate persisted'
+              return lineage
+
+          # Standalone actual issue, keep-until-expiring, and forced renewal.
+          name='rwx-acme-standalone.example.com'
+          issue={'kind':'issue','domain':name,'source':'standalone','wildcard':False}
+          old=issued(issue)
+          same=issued({'kind':'renew','name':name,'force':False},changed=False)
+          assert same['hashes']==old['hashes'] and same['links']==old['links']
+          time.sleep(2)
+          fresh=issued({'kind':'renew','name':name,'force':True})
+          assert fresh['hashes']['cert']!=old['hashes']['cert'] and fresh['expiresAt']>old['expiresAt']
+          assert all((root/'live'/name/(i+'.pem')).is_symlink() for i in c.PEMS)
+          print('REAL_STANDALONE_ISSUE_AND_RENEW_OK',flush=True)
+          # A stage-only domain rejection does not create a production lineage or account material for that domain.
+          deny='rwx-acme-deny.example.com'
+          prod_before={p.name for p in (root/'renewal').glob('*.conf')}
+          denied=plan_apply({'kind':'issue','domain':deny,'source':'standalone','wildcard':False})
+          assert denied['status']=='error' and denied['stage']=='staging' and denied['rollback']=='complete'
+          assert host.absent(deny) and {p.name for p in (root/'renewal').glob('*.conf')}==prod_before
+          print('REAL_STAGING_REJECTION_NO_PRODUCTION_WRITES_OK',flush=True)
+          # Existing webroot, occupied port must reject standalone. Certbot itself serves HTTP challenge in webroot.
+          web=Path('/var/www/rwx-cert-acme-fixture')
+          with (fixture/'webroot.log').open('wb') as output:
+              server=subprocess.Popen(['python3','-m','http.server','80','--bind','127.0.0.1','--directory',str(web)],stdout=output,stderr=output)
+              try:
+                  for i in range(20):
+                      try:
+                          with socket.create_connection(('127.0.0.1',80),timeout=1):break
+                      except OSError:time.sleep(.2)
+                  else:raise AssertionError('HTTP fixture did not listen')
+                  busy='rwx-acme-busy.example.com'
+                  assert dispatch('certificates.plan',{'kind':'issue','domain':busy,'source':'standalone','wildcard':False})['status']=='error'
+                  assert host.absent(busy)
+                  seed='rwx-acme-webroot-seed.example.com'
+                  with tempfile.TemporaryDirectory() as d:
+                      host.certbot(seed,[seed],{'method':'webroot','webroot':str(web)},False,Path(d))
+                  assert host.method(seed)['method']=='webroot'
+                  new='rwx-acme-webroot-new.example.com'
+                  w=issued({'kind':'issue','domain':new,'source':seed,'wildcard':False})
+                  time.sleep(2)
+                  r=issued({'kind':'renew','name':new,'force':True})
+                  assert r['hashes']['cert']!=w['hashes']['cert'] and r['expiresAt']>w['expiresAt']
+                  assert server.poll() is None, 'ingress stopped'
+                  print('REAL_WEBROOT_ISSUE_AND_RENEW_WITH_PORT80_BUSY_OK',flush=True)
+              finally:
+                  server.terminate();server.wait(timeout=10)
+          print('ISOLATED_REAL_ACME_QUALIFICATION_OK',flush=True)
+          PY
+          sudo ip netns exec "$ns" env PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$GITHUB_WORKSPACE/src/modules" python3 "$root/proof.py" "$root"
