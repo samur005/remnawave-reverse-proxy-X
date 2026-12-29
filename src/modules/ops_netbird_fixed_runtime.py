@@ -53,9 +53,9 @@ def _validate(paths,origin,pin,operation):
     if not host or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',host) or origin!='https://'+host or str(ip)!=pin or not ip.is_global or ip.is_private or ip.is_multicast or ip.is_reserved:
         raise ValueError('Invalid fixed origin')
     labels=host.split('.')
-    if len(host)>253 or len(labels)<2 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part) for part in labels) or host=='netbird.io' or host.endswith('.netbird.io'):
+    if len(host)>253 or len(labels)<2 or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part) for part in labels) or labels[-1].isdigit() or host=='netbird.io' or host.endswith(('.netbird.io','.localhost','.local','.internal','.test','.invalid','.example','.onion')):
         raise ValueError('Invalid self-hosted origin')
-    deny=('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.0.2.0/24','192.168.0.0/16','198.18.0.0/15','198.51.100.0/24','203.0.113.0/24','224.0.0.0/4','240.0.0.0/4')
+    deny=('0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12','192.0.0.0/24','192.0.2.0/24','192.168.0.0/16','192.88.99.0/24','198.18.0.0/15','198.51.100.0/24','203.0.113.0/24','224.0.0.0/4','240.0.0.0/4')
     if any(ip in ipaddress.IPv4Network(net) for net in deny):raise ValueError('Invalid public origin IP')
     return host
 
@@ -97,6 +97,10 @@ def _stock_disconnected():
 [ "$(dpkg-query -W -f='${Version}' netbird)" = 0.86.1 ]
 [ -f "$stock" ] && [ ! -L "$stock" ]
 systemctl is-active --quiet "$service"
+pid=$(systemctl show "$service" -p MainPID --value)
+case "$pid" in ''|0|*[!0-9]*) exit 5 ;; esac
+[ "$(readlink "/proc/$pid/exe")" = "$stock" ]
+[ -z "$(systemctl show "$service" -p DropInPaths --value)" ]
 timeout 10 "$stock" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{}).get("connected") is False and v.get("signal",{}).get("connected") is False'
 '''
 
@@ -223,6 +227,11 @@ pid=$(systemctl show "$service" -p MainPID --value)
 case "$pid" in ''|0|*[!0-9]*) exit 5 ;; esac
 [ "$(readlink "/proc/$pid/exe")" = "$fixed/netbird" ]
 printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
+[ "$(systemctl show "$service" -p DropInPaths --value)" = "$drop" ]
+systemctl show "$service" -p IPAddressDeny --value | grep -Eq '(^| )((0\\.0\\.0\\.0/0)|(any))( |$)'
+systemctl show "$service" -p IPAddressDeny --value | grep -Eq '(^| )((::/0)|(any))( |$)'
+cgroup=$(systemctl show "$service" -p ControlGroup --value)
+[ -n "$cgroup" ] && grep -Fxq "0::$cgroup" "/proc/$pid/cgroup"
 '''
 
 
@@ -293,8 +302,11 @@ def join_script(origin,pin,operation,key,hostname,paths=DEFAULT):
     if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{12,128}',key) or not re.fullmatch(r'[a-z0-9-]{1,63}',hostname):
         raise ValueError('Invalid setup key or hostname')
     return _variables(paths,operation)+_owned_runtime()+_verify_active()+f'''timeout 10 "$fixed/netbird" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{{}}).get("connected") is False'
-d=$(mktemp -d /run/rwx-fixed-key.XXXXXXXX)
-trap 'rm -rf -- "$d"' EXIT HUP INT TERM
+d="$fixed/key-$op"
+[ ! -e "$d" ] && [ ! -L "$d" ]
+mkdir -m700 "$d"
+trap 'rm -rf -- "$d"' EXIT
+trap 'exit 1' HUP INT TERM
 cat > "$d/key" <<'RWX_FIXED_SETUP_KEY'
 {key}
 RWX_FIXED_SETUP_KEY
