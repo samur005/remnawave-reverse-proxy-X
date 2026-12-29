@@ -1,0 +1,298 @@
+"""Gated fixed-origin custom NetBird side-by-side runtime.
+
+Not a released installer artifact. Only internal wizard code may invoke the
+renderers. Public payloads never supply paths, service names, scripts or URLs.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import ipaddress
+import re
+import shlex
+from urllib.parse import urlsplit
+
+CLIENT_SHA256 = '849016d34b85a1989fd3afcb26911b0ca8e6a54b08acd340f56458f61d619e86'
+CLIENT_SOURCE = '5412ed40e27b86ed111447a6a50dabe74169cce3'
+CLIENT_UPSTREAM = 'dbbf6a730b75af45b6b62b0805b5ed6b14f14048'
+CLIENT_ARTIFACT_RELEASE_VERIFIED = False
+VERSION = '0.86.1'
+OP = re.compile(r'[a-f0-9]{32}\Z')
+
+
+@dataclass(frozen=True)
+class RuntimePaths:
+    marker: str = '/var/lib/remnawave-netbird-wizard/install-v1'
+    fixed: str = '/var/lib/remnawave-netbird-wizard/fixed-origin-v1'
+    artifact: str = '/var/lib/remnawave-netbird-wizard-artifacts/netbird-rwx-0.86.1-amd64'
+    stock: str = '/usr/bin/netbird'
+    socket: str = '/var/run/netbird.sock'
+    service: str = 'netbird.service'
+    dropin: str = '/etc/systemd/system/netbird.service.d/99-rwx-fixed-origin.conf'
+    # Internal fixture-only fields, inaccessible via wizard payloads.
+    network_namespace: str = ''
+    ca_file: str = ''
+
+
+DEFAULT = RuntimePaths()
+
+
+def _validate(paths,origin,pin,operation):
+    if not isinstance(paths,RuntimePaths) or not OP.fullmatch(operation):
+        raise ValueError('Invalid fixed runtime identity')
+    for p in (paths.marker,paths.fixed,paths.artifact,paths.stock,paths.socket,paths.dropin,paths.network_namespace,paths.ca_file):
+        if p and (not re.fullmatch(r'/[A-Za-z0-9/_.-]+',p) or '..' in p.split('/') or '//' in p):
+            raise ValueError('Invalid internal runtime path')
+    if not re.fullmatch(r'[a-z0-9-]+\.service',paths.service):
+        raise ValueError('Invalid internal service')
+    if not paths.fixed.startswith(paths.marker.rsplit('/',1)[0]+'/') or paths.fixed==paths.marker:
+        raise ValueError('Invalid fixed runtime location')
+    try:
+        host=urlsplit(origin).hostname
+        ip=ipaddress.IPv4Address(pin)
+    except (ValueError,TypeError):raise ValueError('Invalid fixed origin') from None
+    if not host or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',host) or origin!='https://'+host or str(ip)!=pin or not ip.is_global or ip.is_private or ip.is_multicast or ip.is_reserved:
+        raise ValueError('Invalid fixed origin')
+    return host
+
+
+def _variables(paths,operation):
+    q=shlex.quote
+    return f'''set -eu
+umask 077
+[ "$(id -u)" = 0 ]
+marker={q(paths.marker)}
+fixed={q(paths.fixed)}
+artifact={q(paths.artifact)}
+stock={q(paths.stock)}
+socket={q('unix://'+paths.socket)}
+service={q(paths.service)}
+drop={q(paths.dropin)}
+dropdir={q(paths.dropin.rsplit('/',1)[0])}
+op={q(operation)}
+sha={CLIENT_SHA256}
+'''
+
+
+def _artifact_check():
+    return '''[ -d "$(dirname "$artifact")" ] && [ ! -L "$(dirname "$artifact")" ]
+[ "$(stat -c '%u:%a' "$(dirname "$artifact")")" = 0:700 ]
+[ -f "$artifact" ] && [ ! -L "$artifact" ]
+case "$(stat -c '%u:%a:%h' "$artifact")" in 0:600:1|0:700:1) ;; *) exit 4 ;; esac
+printf '%s  %s\\n' "$sha" "$artifact" | sha256sum -c - >/dev/null
+[ -f "$stock" ] && [ ! -L "$stock" ] || :
+[ -e /sys/fs/cgroup/cgroup.controllers ]
+command -v systemctl >/dev/null && command -v systemd-run >/dev/null && command -v python3 >/dev/null
+'''
+
+
+def _stock_disconnected():
+    return '''[ -f "$marker" ] && [ ! -L "$marker" ]
+[ "$(stat -c '%u:%a' "$marker")" = 0:600 ]
+[ "$(stat -c '%u:%a' "$(dirname "$marker")")" = 0:700 ] && [ ! -L "$(dirname "$marker")" ]
+[ "$(cat "$marker")" = remnawave-netbird-v1 ]
+[ "$(dpkg-query -W -f='${Version}' netbird)" = 0.86.1 ]
+[ -f "$stock" ] && [ ! -L "$stock" ]
+systemctl is-active --quiet "$service"
+timeout 10 "$stock" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{}).get("connected") is False and v.get("signal",{}).get("connected") is False'
+'''
+
+
+def _clean_slot():
+    return '''[ ! -e "$fixed" ] && [ ! -L "$fixed" ]
+[ ! -e "$dropdir" ] && [ ! -L "$dropdir" ]
+[ ! -L "$(dirname "$dropdir")" ]
+'''
+
+
+def preflight_script(origin,pin,operation,paths=DEFAULT,installed=False):
+    _validate(paths,origin,pin,operation)
+    return _variables(paths,operation)+_artifact_check()+_clean_slot()+(_stock_disconnected() if installed else '')+"printf 'FIXED_RUNTIME_PREFLIGHT_OK\\n'\n"
+
+
+GUARD = r"""#!/usr/bin/python3
+# Invoked from actual daemon unit before every start. No credentials.
+import json,os,secrets,select,socket,ssl,subprocess,sys,tempfile,time
+from pathlib import Path
+
+def canary(path):
+    path=Path(path)
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as tcp:
+        tcp.bind(('127.0.0.1',0));port=tcp.getsockname()[1];tcp.listen(8)
+        with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
+            udp.bind(('127.0.0.1',port));udp.settimeout(2)
+            # Independently prove both loopback listeners function outside the
+            # restricted daemon cgroup before declaring readiness.
+            with socket.create_connection(('127.0.0.1',port),timeout=2):pass
+            c,_=tcp.accept();c.close()
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(b'baseline',('127.0.0.1',port))
+            assert udp.recvfrom(64)[0]==b'baseline'
+            (path/'events').write_text('')
+            (path/'ready').write_text(str(port))
+            end=time.monotonic()+15
+            while time.monotonic()<end:
+                for s in select.select([tcp,udp],[],[],0.1)[0]:
+                    if s is tcp:c,_=tcp.accept();c.close()
+                    else:udp.recvfrom(65535)
+                    with (path/'events').open('a') as out:out.write('packet\n')
+
+def guard(host,pin):
+    # Unit-local real TLS proof, then real denied TCP/UDP loopback proof.
+    # Do not infer enforcement merely from systemd declaring an IPAddressDeny.
+    with socket.create_connection((pin,443),timeout=4) as raw:
+        with ssl.create_default_context().wrap_socket(raw,server_hostname=host):pass
+    with tempfile.TemporaryDirectory(prefix='rwx-fixed-guard.',dir='/run') as temp:
+        p=Path(temp);unit='rwx-netbird-canary-'+secrets.token_hex(8)+'.service'
+        subprocess.run(['systemd-run','--quiet','--collect','--unit='+unit,'--property=RuntimeMaxSec=15','/usr/bin/python3',__file__,'canary',temp],check=True,timeout=5,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(40):
+                if (p/'ready').exists() and (p/'events').exists():break
+                time.sleep(.1)
+            port=int((p/'ready').read_text())
+            if not 1<=port<=65535:raise RuntimeError('Invalid canary')
+            subprocess.run(['systemctl','is-active','--quiet',unit],check=True,timeout=3)
+            try:s=socket.create_connection(('127.0.0.1',port),timeout=1)
+            except OSError:pass
+            else:s.close();raise RuntimeError('Fixed NetBird cgroup permits forbidden loopback TCP')
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+                try:s.sendto(b'forbidden',('127.0.0.1',port))
+                except OSError:pass
+            time.sleep(.5)
+            subprocess.run(['systemctl','is-active','--quiet',unit],check=True,timeout=3)
+            if (p/'events').read_text()!='':raise RuntimeError('Fixed NetBird cgroup permits forbidden loopback packets')
+        finally:
+            subprocess.run(['systemctl','stop',unit],check=False,timeout=4,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    print('FIXED_RUNTIME_ACTUAL_TLS_AND_EGRESS_GUARD_PASS',flush=True)
+
+if len(sys.argv)==3 and sys.argv[1]=='canary':canary(sys.argv[2])
+elif len(sys.argv)==4 and sys.argv[1]=='guard':guard(sys.argv[2],sys.argv[3])
+else:raise SystemExit(2)
+"""
+
+
+def render_unit(origin,pin,operation,paths=DEFAULT):
+    host=_validate(paths,origin,pin,operation)
+    p=paths.fixed
+    extra=''
+    if paths.network_namespace:extra+=f'NetworkNamespacePath={paths.network_namespace}\n'
+    if paths.ca_file:extra+=f'Environment=SSL_CERT_FILE={paths.ca_file}\n'
+    # Unit-local mounts, no global DNS/route/firewall edits. Userspace bind
+    # proxy preserves relay traffic without widening denied loopback/raw.
+    return f'''[Service]
+ExecStart=
+ExecStart={p}/netbird --daemon-addr unix://{paths.socket} --log-file {p}/logs/client.log service run --config {p}/etc/config.json
+IPAddressAllow=
+IPAddressDeny=
+IPAddressAllow={pin}/32
+IPAddressDeny=any
+BindPaths={p}/etc:/etc/netbird {p}/state:/var/lib/netbird {p}/logs:/var/log/netbird
+BindReadOnlyPaths={p}/hosts:/etc/hosts
+BindReadOnlyPaths={p}/resolv.conf:/etc/resolv.conf
+BindReadOnlyPaths={p}/nsswitch.conf:/etc/nsswitch.conf
+Environment=HOME={p}/home
+Environment=RWX_NB_FIXED_HOST={host}
+Environment=RWX_NB_FIXED_IP={pin}
+Environment=NB_FORCE_RELAY=true
+Environment=NB_WG_KERNEL_DISABLED=true
+Environment=GODEBUG=netdns=go
+{extra}ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_BPF CAP_SYS_MODULE CAP_SYS_PTRACE CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ExecStartPre=/usr/bin/python3 {p}/guard.py guard {host} {pin}
+'''
+
+
+def _owned_runtime():
+    return '''[ -d "$fixed" ] && [ ! -L "$fixed" ] && [ "$(stat -c '%u:%a' "$fixed")" = 0:700 ]
+[ -f "$fixed/operation" ] && [ ! -L "$fixed/operation" ] && [ "$(stat -c '%u:%a' "$fixed/operation")" = 0:600 ] && [ "$(cat "$fixed/operation")" = "$op" ]
+[ -f "$drop" ] && [ ! -L "$drop" ] && [ ! -L "$dropdir" ]
+[ -f "$fixed/drop.sha" ] && [ ! -L "$fixed/drop.sha" ]
+[ "$(sha256sum "$drop" | cut -d' ' -f1)" = "$(cat "$fixed/drop.sha")" ]
+'''
+
+
+def _verify_active():
+    return '''systemctl is-active --quiet "$service"
+pid=$(systemctl show "$service" -p MainPID --value)
+case "$pid" in ''|0|*[!0-9]*) exit 5 ;; esac
+[ "$(readlink "/proc/$pid/exe")" = "$fixed/netbird" ]
+printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
+'''
+
+
+def activation_script(origin,pin,operation,paths=DEFAULT):
+    host=_validate(paths,origin,pin,operation)
+    unit=render_unit(origin,pin,operation,paths)
+    # Roll back ordinary activation failures only when exact owned files can
+    # be proved. Interrupt/recovery remains read-only if ownership is uncertain.
+    return _variables(paths,operation)+_artifact_check()+_stock_disconnected()+_clean_slot()+f'''created=0
+complete=0
+undo() {{
+  rc=$?
+  trap - EXIT
+  if [ "$complete" = 0 ] && [ "$created" = 1 ]; then
+    if [ -f "$drop" ] && [ ! -L "$drop" ] && [ -f "$fixed/drop.sha" ] && [ "$(sha256sum "$drop" | cut -d' ' -f1)" = "$(cat "$fixed/drop.sha")" ]; then
+      systemctl stop "$service" || exit 9
+      rm -- "$drop"; rmdir -- "$dropdir" || exit 9
+      systemctl daemon-reload && systemctl start "$service" || exit 9
+    elif [ -e "$drop" ] || [ -L "$drop" ]; then exit 9
+    fi
+    if [ -d "$dropdir" ] && [ ! -L "$dropdir" ]; then rmdir -- "$dropdir" || exit 9; fi
+    [ ! -L "$fixed" ] && [ "$(stat -c '%u:%a' "$fixed")" = 0:700 ] || exit 9
+    rm -rf -- "$fixed"
+  fi
+  exit "$rc"
+}}
+trap undo EXIT
+mkdir -m700 -- "$fixed"; created=1
+printf '%s\\n' "$op" > "$fixed/operation"
+install -m700 "$artifact" "$fixed/netbird"
+printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
+mkdir -m700 "$fixed/etc" "$fixed/state" "$fixed/logs" "$fixed/home"
+printf '127.0.0.1 localhost\\n::1 localhost\\n%s %s\\n' {shlex.quote(pin)} {shlex.quote(host)} > "$fixed/hosts"
+printf 'nameserver %s\\noptions attempts:1 timeout:1\\n' {shlex.quote(pin)} > "$fixed/resolv.conf"
+printf 'passwd: files\\ngroup: files\\nshadow: files\\nhosts: files dns\\nnetworks: files\\nprotocols: files\\nservices: files\\n' > "$fixed/nsswitch.conf"
+cat > "$fixed/guard.py" <<'RWX_FIXED_GUARD'
+{GUARD}
+RWX_FIXED_GUARD
+chmod 700 "$fixed/guard.py"
+cat > "$fixed/unit" <<'RWX_FIXED_UNIT'
+{unit}RWX_FIXED_UNIT
+sha256sum "$fixed/unit" | cut -d' ' -f1 > "$fixed/drop.sha"
+mkdir -m755 -- "$dropdir"
+( set -C; cat "$fixed/unit" > "$drop" )
+chmod 644 "$drop"
+systemctl daemon-reload
+systemctl restart "$service"
+'''+_verify_active()+'''complete=1
+printf 'FIXED_RUNTIME_ACTIVATED\\n'
+'''
+
+
+def rollback_script(origin,pin,operation,paths=DEFAULT):
+    _validate(paths,origin,pin,operation)
+    return _variables(paths,operation)+_owned_runtime()+'''# Stop only the exact operation-owned custom unit. Stock configuration
+# was never mounted into the custom daemon; original stock state retained.
+systemctl stop "$service"
+rm -- "$drop"; rmdir -- "$dropdir"
+systemctl daemon-reload
+systemctl start "$service"
+'''+_stock_disconnected()+'''rm -rf -- "$fixed"
+printf 'FIXED_RUNTIME_ROLLED_BACK\\n'
+'''
+
+
+def join_script(origin,pin,operation,key,hostname,paths=DEFAULT):
+    _validate(paths,origin,pin,operation)
+    if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{12,128}',key) or not re.fullmatch(r'[a-z0-9-]{1,63}',hostname):
+        raise ValueError('Invalid setup key or hostname')
+    return _variables(paths,operation)+_owned_runtime()+_verify_active()+f'''timeout 10 "$fixed/netbird" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{{}}).get("connected") is False'
+d=$(mktemp -d /run/rwx-fixed-key.XXXXXXXX)
+trap 'rm -rf -- "$d"' EXIT HUP INT TERM
+cat > "$d/key" <<'RWX_FIXED_SETUP_KEY'
+{key}
+RWX_FIXED_SETUP_KEY
+chmod 600 "$d/key"
+timeout 55 env -i HOME="$fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$fixed/netbird" --daemon-addr "$socket" up --setup-key-file "$d/key" --hostname {shlex.quote(hostname)} --management-url {shlex.quote(origin)} --force-relay=true --allow-remote-jobs=false --disable-dns=true --disable-client-routes=true --disable-server-routes=true --disable-firewall=false --disable-ipv6=true >/dev/null 2>&1
+printf 'FIXED_JOIN_SUBMITTED\\n'
+'''
