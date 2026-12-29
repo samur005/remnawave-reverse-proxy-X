@@ -97,22 +97,52 @@ def main():
  # First isolate the real rollback path by inducing a single negative probe
  # with a wrong expected IP, then run exact unmodified successful apply.
  original_wait=b.wait_probe
+ probe_seen=[]
  def injected_wait(fn,msg,attempts=4):
   # First cross-node datapath is real; reject after successful probe to exercise
   # journal rollback while the exit profile, user and firewall actually exist.
   original_wait(fn,msg,attempts)
-  if 'Прямой VLESS REALITY' in msg:raise b.BridgeError('fixture synthetic probe failure after real path')
+  if 'Прямой VLESS REALITY' in msg:
+   probe_seen.append(True)
+   print('ACTUAL_DIRECT_CROSS_NODE_REALITY_PROBE_BEFORE_INJECTED_ROLLBACK_OK',flush=True)
+   raise b.BridgeError('fixture synthetic probe failure after real path')
  b.wait_probe=injected_wait
  try:failed=d.dispatch('tunnels.direct.apply',{'planId':plan['planId']},experimental=True)
  finally:b.wait_probe=original_wait
- assert failed.get('status')=='error' and failed.get('rollback')=='complete', {k:failed.get(k) for k in ('status','stage','message','rollback')}
+ assert probe_seen==[True] and failed.get('stage')=='direct_probe' and failed.get('status')=='error' and failed.get('rollback')=='complete', {k:failed.get(k) for k in ('status','stage','message','rollback')}
  # No profiles, old hosts, assignments, or firewall rules left changed.
  assert [panel.profile(x['uuid'])['config'] for x in profiles]==[p['config'] for p in old_profiles]
  assert [panel.host(x['uuid']) for x in hosts]==old_hosts
  assert [b.assignment(panel.node(n['uuid'])) for n in nodes]==old_assign
  assert [dx(n,'ufw','status','numbered') for n in names]==old_rules
  print('ACTUAL_DIRECT_APPLY_REAL_ROLLBACK_PRESERVES_EXISTING_PROFILE_ASSIGNMENT_HOST_UFW_OK',flush=True)
- wait(lambda:all(panel.node(n['uuid'])['isConnected'] is True for n in nodes),180,'node reconnection after rollback')
+ # The panel API restoring the profile is not a runtime readiness signal.
+ # Wait without changing anything: prove original listener, closed temporary
+ # ports, identical DB state and UFW, and the exact product remote preflight.
+ last_state={}
+ def converged():
+  state={}
+  for i,(name,addr) in enumerate(zip(names,addrs)):
+   port=(spec['clientPort'],spec['bridgePort'])[i]
+   state[name]={'old_listener':bool(dx(name,'ss','-H','-ltn','sport = :14443',timeout=12)),
+      'temporary_port_free':not bool(dx(name,'ss','-H','-lntu','sport = :'+str(port),timeout=12)),
+      'old_rules':dx(name,'ufw','status','numbered',timeout=12)==old_rules[i],
+      'connected':panel.node(nodes[i]['uuid'])['isConnected'] is True,
+      'old_config':panel.profile(profiles[i]['uuid'])['config']==old_profiles[i]['config'],
+      'old_host':panel.host(hosts[i]['uuid'])==old_hosts[i],
+      'old_assignment':b.assignment(panel.node(nodes[i]['uuid']))==old_assign[i]}
+  if all(all(x.values()) for x in state.values()):
+   for i,(name,addr) in enumerate(zip(names,addrs)):
+    try:
+     state[name]['product_preflight']=d.DirectRemote(addr,addr).preflight((spec['clientPort'],spec['bridgePort'])[i])==addr
+    except b.BridgeError:
+     state[name]['product_preflight']=False
+  if state!=last_state:
+   print('ROLLBACK_RUNTIME_READINESS',json.dumps(state,sort_keys=True),flush=True)
+   last_state.clear();last_state.update(copy.deepcopy(state))
+  return all(all(x.values()) and x.get('product_preflight') is True for x in state.values())
+ wait(converged,120,'old live listener and closed temporary ports with exact rollback state')
+ print('ACTUAL_ROLLBACK_RUNTIME_CONVERGED_ORIGINAL_LISTENER_AND_PREFLIGHT_OK',flush=True)
  plan=ok('direct.plan.after-rollback',d.dispatch('tunnels.direct.plan',spec,experimental=True))
  res=ok('direct.apply',d.dispatch('tunnels.direct.apply',{'planId':plan['planId']},experimental=True))
  assert res['directProbe'] and res['vlessProbe'] and res['backupId']
