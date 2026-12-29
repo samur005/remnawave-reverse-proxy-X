@@ -28,7 +28,8 @@ jobs:
           try:
               p.chmod(0o700)
               target=p/'netbird'
-              target.write_bytes(pathlib.Path('/usr/bin/sleep').read_bytes());target.chmod(0o700)
+              source=p/'wait.c';source.write_text('#include <unistd.h>\\nint main(void){for(;;)pause();}\\n')
+              run('cc','-x','c','-o',str(target),str(source));target.chmod(0o700)
               unitpath.write_text('[Service]\nType=simple\nExecStart=/usr/bin/sleep infinity\n')
               dropdir.mkdir()
               drop.write_text('[Service]\nExecStart=\nExecStart='+str(target)+' infinity\nIPAddressAllow=8.8.4.4/32\nIPAddressDeny=any\nProtectControlGroups=yes\nNoNewPrivileges=yes\n')
