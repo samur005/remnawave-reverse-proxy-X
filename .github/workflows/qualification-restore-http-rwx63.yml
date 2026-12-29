@@ -24,3 +24,4 @@ jobs:
           command -v nft || { sudo apt-get update -qq; sudo apt-get install -y -qq nftables; }
           echo RESTORE_FIXTURE_RUN_START
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF bash tests/restore_http_fixture/run.sh
+# Fresh qualification attempt after account verification; no release or main writes.
