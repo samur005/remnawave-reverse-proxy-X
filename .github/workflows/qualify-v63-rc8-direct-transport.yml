@@ -1,0 +1,58 @@
+name: Verify RC8 exact direct gate and registered transport boundary
+on:
+  push:
+    branches: [qualification/v63-rc8-direct-transport-20261229]
+    paths: ['.github/workflows/qualify-v63-rc8-direct-transport.yml','tests/qualification_rc8_direct_transport.py','tests/qualification_rc8_direct_transport.cjs']
+permissions:
+  contents: read
+jobs:
+  direct-gate:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/v63-rc8-direct-transport-20261229'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Exact qualified source plus only direct host gate, combined regression
+      run: |
+        set -euo pipefail
+        git merge-base --is-ancestor 651d03aff93541d789bfb4daca029f2bd94aaa05 HEAD
+        test "$(git rev-parse 651d03aff93541d789bfb4daca029f2bd94aaa05^)" = dc064387406e7432a35b91175b5a5d4849a0dcde
+        test "$(git diff --name-only 651d03aff93541d789bfb4daca029f2bd94aaa05 HEAD | sort)" = "$(printf '%s\n' .github/workflows/qualify-v63-rc8-direct-transport.yml tests/qualification_rc8_direct_transport.py tests/qualification_rc8_direct_transport.cjs | sort)"
+        test "$(git diff --name-only dc064387406e7432a35b91175b5a5d4849a0dcde 651d03aff93541d789bfb4daca029f2bd94aaa05 | sort)" = "$(printf '%s\n' src/modules/edition.sh src/modules/ops_direct_cascade.py tests/ops_daemon_test.py tests/ops_direct_cascade_test.py | sort)"
+        git fetch --no-tags origin refs/heads/candidate/v63-direct-ordinary-readiness-20261229
+        git show c3ee872b4fd8f179fea8f44251ba139ed8324c90:src/modules/ops_direct_cascade.py | sed 's/^SUPPORTED = frozenset()$/SUPPORTED = ACTIONS/' | cmp - src/modules/ops_direct_cascade.py
+        git show dc064387406e7432a35b91175b5a5d4849a0dcde:src/modules/edition.sh | sed 's/7a6384925f8578f8272af62f28286c77270dc489582951b3b68be78f87080ff7  ops_direct_cascade.py/c7cc6e032945e71d8c1dca451752862a492817db65c698109da4f25e624e8cb8  ops_direct_cascade.py/' | cmp - src/modules/edition.sh
+        echo "c7cc6e032945e71d8c1dca451752862a492817db65c698109da4f25e624e8cb8  src/modules/ops_direct_cascade.py" | sha256sum -c -
+        echo "3645ed631264c87c0625b1aa26e8b5cda307183d3d772560901bc91261122687  src/modules/ops_bridge.py" | sha256sum -c -
+        python3 -m unittest discover -s tests -p 'ops_*test.py'
+        bash -n src/modules/edition.sh
+    - name: Exact backend gate, all maintenance contract regression and registered real socket
+      run: |
+        set -euo pipefail
+        git clone --quiet --no-checkout https://github.com/samur005/backend-X.git "$RUNNER_TEMP/rwx-rc8-backend"
+        git -C "$RUNNER_TEMP/rwx-rc8-backend" checkout --detach c65ae9af5bc76ab9382717ae1137ee117ee397e6
+        test "$(git -C "$RUNNER_TEMP/rwx-rc8-backend" rev-parse HEAD)" = c65ae9af5bc76ab9382717ae1137ee117ee397e6
+        test "$(git -C "$RUNNER_TEMP/rwx-rc8-backend" rev-parse HEAD^)" = 67b15696e1417480751fb9022c6a138e5fdb2c42
+        test "$(git -C "$RUNNER_TEMP/rwx-rc8-backend" diff --name-only HEAD^ HEAD | sort)" = "$(printf '%s\n' src/modules/maintenance/tunnels.contract.ts src/modules/maintenance/tunnels.direct.contract.test.ts src/modules/maintenance/maintenance.transport.test.ts | sort)"
+        git -C "$RUNNER_TEMP/rwx-rc8-backend" show HEAD^:src/modules/maintenance/tunnels.contract.ts | sed 's/export const DIRECT_CASCADE_RELEASE_VERIFIED = false/export const DIRECT_CASCADE_RELEASE_VERIFIED = true/' | cmp - "$RUNNER_TEMP/rwx-rc8-backend/src/modules/maintenance/tunnels.contract.ts"
+        npm install --prefix "$RUNNER_TEMP/rwx-rc8-deps" --no-audit --no-fund --ignore-scripts typescript@5.9.3
+        cat > "$RUNNER_TEMP/rwx-rc8-loader.cjs" <<'NODE'
+        const fs=require('node:fs'),ts=require('typescript');
+        require.extensions['.ts']=function(mod,filename){
+          const out=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},reportDiagnostics:true});
+          if(out.diagnostics?.length)throw Error('diagnostic at '+filename);mod._compile(out.outputText,filename);
+        };
+        NODE
+        export NODE_PATH="$RUNNER_TEMP/rwx-rc8-deps/node_modules"
+        node --require "$RUNNER_TEMP/rwx-rc8-loader.cjs" -e 'for(const p of process.argv.slice(1))require(p)' "$RUNNER_TEMP/rwx-rc8-backend/src/modules/maintenance/"*.test.ts
+        sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 tests/qualification_rc8_direct_transport.py "$PWD" > "$RUNNER_TEMP/rwx-rc8-transport.log" 2>&1 &
+        pid=$!
+        trap 'sudo kill "$pid" 2>/dev/null || true; tail -30 "$RUNNER_TEMP/rwx-rc8-transport.log"' EXIT
+        for n in {1..80}; do if sudo test -S /run/remnawave-maintenance/ops.sock; then break; fi; kill -0 "$pid"; sleep .25; done
+        sudo test -S /run/remnawave-maintenance/ops.sock
+        sudo env NODE_PATH="$NODE_PATH" "$(command -v node)" tests/qualification_rc8_direct_transport.cjs "$RUNNER_TEMP/rwx-rc8-backend"
+        grep -Fx ACTUAL_DIRECT_HOST_DISPATCH_ORDINARY_HIDDEN_PUBLISHED_SAME_CREDENTIAL_CLEANUP_OK "$RUNNER_TEMP/rwx-rc8-transport.log"
+        echo V63_RC8_EXACT_DIRECT_GATE_REGISTERED_TRANSPORT_AND_REGRESSION_OK
