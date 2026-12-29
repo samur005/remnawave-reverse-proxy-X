@@ -1,0 +1,28 @@
+name: Verify source-only ARM64 install gate candidate
+on:
+  push:
+    branches: [candidate/v63-netbird-arm64-install-only]
+    paths: ['.github/workflows/test-v63-netbird-arm64-candidate.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v63-netbird-arm64-install-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only 384da0294223b1242cead0df018af3167c2abf4b HEAD)" = ".github/workflows/test-v63-netbird-arm64-candidate.yml"
+          test "$(sha256sum src/modules/ops_netbird_setup.py | cut -d' ' -f1)" = f7bf580954a825facd71005b2b3974ef80e800731ef66583adbc10e448343fc2
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          PYTHONPATH=src/modules python3 - <<'PY'
+          import ops_netbird_setup as n
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and n.ARM64_INSTALL_RELEASE_VERIFIED
+          assert not n.JOIN_RELEASE_VERIFIED
+          print("ARM64_INSTALL_ONLY_GATE_CANDIDATE_PASS")
+          PY
