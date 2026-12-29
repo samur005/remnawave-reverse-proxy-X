@@ -29,6 +29,8 @@ SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply
 MUTATING = {'netbird.setup.apply', 'netbird.setup.recover'}
 # AMD64 package install passed in an isolated Debian systemd root-host VM.
 # Live management enrollment and ACL path remain separately gated.
+# Target-side public DNS preflight below is defense in depth, NOT a binding
+# of daemon management, signal, relay or STUN/TURN outbound connections.
 INSTALL_RELEASE_VERIFIED = True
 REMOTE_INSTALL_RELEASE_VERIFIED = True
 JOIN_RELEASE_VERIFIED = False
@@ -59,23 +61,77 @@ def uuid(v):
     return nb._uuid(v)
 
 
-def management_url(value):
+def _origin_host(value):
     if not isinstance(value, str) or not 1 <= len(value) <= 253 or not value.isascii():
         raise ValueError('Invalid management URL')
     try:
         url = urlsplit(value)
-        host = url.hostname
-        # Cloud and public self-hosted HTTPS origins only, no paths/credentials,
-        # IP literals, redirects, metadata, or private DNS destinations.
-        if url.scheme != 'https' or url.username or url.password or url.port not in (None,443) or url.path not in ('','/') or url.query or url.fragment or not b.fqdn(host) or not host:
+        host = b.fqdn(url.hostname)
+        if (url.scheme != 'https' or url.username or url.password or url.port not in (None,443)
+                or url.path not in ('','/') or url.query or url.fragment or not host):
             raise ValueError('Invalid management origin')
-        origin = 'https://' + host.lower()
+        origin = 'https://' + host
         require(value.lower().rstrip('/') in (origin, origin + ':443'), 'Некорректный адрес NetBird.')
-        ips = {ipaddress.ip_address(i[4][0]) for i in socket.getaddrinfo(host,443,0,socket.SOCK_STREAM)}
-        require(ips and all(i.is_global and not i.is_multicast and not getattr(i,'ipv4_mapped',None) for i in ips), 'Адрес NetBird должен разрешаться только в публичные IP.')
-        return origin
+        return host
     except (OSError,ValueError,TypeError):
         raise ValueError('Invalid management origin') from None
+
+
+def _public_management_ip(ip):
+    # Disallow transition/translation and scoped addresses across supported
+    # host Python versions as well as non-global and mixed-family DNS answers.
+    return (ip.is_global and not ip.is_multicast and not ip.is_reserved
+            and not ip.is_private and not ip.is_loopback and not ip.is_link_local
+            and not ip.is_unspecified and not getattr(ip,'scope_id',None)
+            and not getattr(ip,'ipv4_mapped',None) and not getattr(ip,'sixtofour',None)
+            and not getattr(ip,'teredo',None)
+            and not (ip.version==6 and (ip in ipaddress.ip_network('64:ff9b::/96')
+                 or ip in ipaddress.ip_network('64:ff9b:1::/48')
+                 or ip in ipaddress.ip_network('2002::/16'))))
+
+
+def management_url(value):
+    host = _origin_host(value)
+    try:
+        ips = {ipaddress.ip_address(i[4][0]) for i in socket.getaddrinfo(host,443,0,socket.SOCK_STREAM)}
+        require(ips and all(_public_management_ip(i) for i in ips), 'Адрес NetBird должен разрешаться только в публичные IP.')
+        return 'https://' + host
+    except (OSError,ValueError,TypeError):
+        raise ValueError('Invalid management origin') from None
+
+
+def _target_origin_script(origin):
+    # Read-only DNS lookup from the target itself. Never treat this as an
+    # egress guarantee: the NetBird daemon resolves independently and consumes
+    # management-advertised endpoints. JOIN_RELEASE_VERIFIED must stay false.
+    host = _origin_host(origin)
+    return f'''set -eu
+timeout 10 env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin python3 - {shlex.quote(host)} <<'RWX_NB_ORIGIN'
+import ipaddress,socket,sys
+host=sys.argv[1]
+ips={{ipaddress.ip_address(i[4][0]) for i in socket.getaddrinfo(host,443,0,socket.SOCK_STREAM)}}
+def public(ip):
+    return (ip.is_global and not ip.is_multicast and not ip.is_reserved
+            and not ip.is_private and not ip.is_loopback and not ip.is_link_local
+            and not ip.is_unspecified and not getattr(ip,'scope_id',None)
+            and not getattr(ip,'ipv4_mapped',None) and not getattr(ip,'sixtofour',None)
+            and not getattr(ip,'teredo',None)
+            and not (ip.version==6 and (ip in ipaddress.ip_network('64:ff9b::/96')
+                 or ip in ipaddress.ip_network('64:ff9b:1::/48')
+                 or ip in ipaddress.ip_network('2002::/16'))))
+if not ips or not all(public(ip) for ip in ips):
+    sys.exit(1)
+print('ORIGIN_PUBLIC')
+RWX_NB_ORIGIN
+'''
+
+
+def _target_origin_check(target,origin):
+    try:
+        result=target.run(_target_origin_script(origin),timeout=15)
+    except Exception:
+        raise b.BridgeError('На целевом сервере не подтверждён публичный адрес управления NetBird.') from None
+    require(result=='ORIGIN_PUBLIC','На целевом сервере не подтверждён публичный адрес управления NetBird.')
 
 
 def parse_plan(payload):
@@ -304,6 +360,8 @@ def _plan(panel,spec):
     for ident in (['panel'] if spec['includePanel'] else [])+spec['nodeUuids']:
         identity,target=_target(panel,ident); state=local if ident=='panel' else _inspect(target)
         _blocking(state,spec['join'],spec['managementUrl'])
+        if spec['join'] and not state['managementConnected']:
+            _target_origin_check(target,spec['managementUrl'])
         rows.append(dict(identity, before=state, install=not state['installed'], needsKey=spec['join'] and not state['managementConnected']))
     ident=secrets.token_hex(16)
     record={'planId':ident,'createdAt':int(time.time()),'state':'planned','spec':spec,'targets':rows,'results':[]}
@@ -361,7 +419,8 @@ def _join_script(key,hostname,origin,operation):
     require(ID.fullmatch(operation) and KEY.fullmatch(key) and re.fullmatch(r'[a-z0-9-]{1,63}',hostname),'Неверные данные присоединения.')
     # Script itself and credential are provided only on guarded command stdin.
     # The key is not passed to argv, environment, journal or stdout.
-    fq=shlex.quote(origin); marker=MARKER.rsplit('/',1)[0]+'/join-'+operation
+    fq=shlex.quote('https://' + _origin_host(origin)); marker=MARKER.rsplit('/',1)[0]+'/join-'+operation
+    origin_guard=_target_origin_script(origin)
     return f'''set -eu
 umask 077
 [ "$(id -u)" = 0 ]
@@ -369,7 +428,8 @@ umask 077
 [ "$(cat {MARKER})" = remnawave-netbird-v1 ]
 [ "$(dpkg-query -W -f='${{Version}}' netbird)" = {VERSION} ]
 if timeout 10 netbird status --json 2>/dev/null | python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if v.get("management",{{}}).get("connected") is True else 1)' >/dev/null 2>&1; then exit 6; fi
-[ ! -e {marker} ] && [ ! -L {marker} ]
+# Recheck before creating the marker or key. This is still only preflight.
+{origin_guard}[ ! -e {marker} ] && [ ! -L {marker} ]
 ( set -C; printf '%s\n' {operation} > {marker} )
 chmod 600 {marker}
 [ -d /run ] && [ ! -L /run ]
@@ -445,6 +505,8 @@ def _apply(panel,ident,keys):
         # Compare immutable eligibility fields; no changes if another operator
         # installed or joined while the confirmation modal was open.
         require(all(state.get(k)==planned['before'].get(k) for k in ('architecture','installed','version','managementConnected','managementUrl','owned','stale')),'Состояние клиента изменилось после плана.')
+        if planned['needsKey']:
+            _target_origin_check(target,origin)
         resolved.append((planned,target,state))
     require(_panel_health(),'Панель не прошла проверку здоровья до операции.')
     record['state']='applying';_save(record)
