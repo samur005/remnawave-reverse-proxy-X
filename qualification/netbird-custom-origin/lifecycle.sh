@@ -80,7 +80,7 @@ server:
 EOF
 server_start() {
   cfg="$1"
-  ip netns exec "$mgmt" env SSL_CERT_FILE="$fixture/ca.crt" NB_SETUP_PAT_ENABLED=true "$server" --config "$cfg" >>"$fixture/manager.log" 2>&1 &
+  ip netns exec "$mgmt" env SSL_CERT_FILE="$fixture/ca.crt" NB_SETUP_PAT_ENABLED=true NB_DISABLE_GEOLOCATION=true "$server" --config "$cfg" >>"$fixture/manager.log" 2>&1 &
   server_pid=$!
 }
 server_stop() { kill "$server_pid" 2>/dev/null || true; wait "$server_pid" 2>/dev/null || true; }
