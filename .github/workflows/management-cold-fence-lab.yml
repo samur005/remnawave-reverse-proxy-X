@@ -23,3 +23,5 @@ jobs:
           grep -Fx COLD_FLEET_LAB_ONLY_NO_AUTOMATIC_FALLBACK_AUTHORITY "$RUNNER_TEMP/rwx-cold-fence.log"
 
 # Real product browser client request header included.
+
+# Actual runtime DB 1 queue metadata and pending job count required.
