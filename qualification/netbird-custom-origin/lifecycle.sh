@@ -137,11 +137,12 @@ exec "$bin" --daemon-addr "unix://$p/run/netbird.sock" --log-file "$p/logs/clien
 SH
 chmod 700 "$fixture/peer-run.sh"
 peer() { ns="$1"; shift; ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" "$@"; }
+peer_cli() { ns="$1"; shift; timeout 70 ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" "$@"; }
 daemon_start() {
   ns="$1"
   peer "$ns" service run --config "$fixture/$ns/etc/config.json" >>"$fixture/$ns/daemon.stdout" 2>&1 &
   for _ in $(seq 1 45); do
-    [ -S "$fixture/$ns/run/netbird.sock" ] && timeout 3 bash -c 'true' && return 0
+    [ -S "$fixture/$ns/run/netbird.sock" ] && return 0
     sleep 1
   done
   return 1
@@ -166,13 +167,13 @@ done
 flags=(--management-url "$origin" --disable-client-routes=true --disable-server-routes=true --disable-dns=true --disable-firewall=false --block-inbound=false --force-relay=true --allow-remote-jobs=false --disable-ipv6=true)
 join() {
   ns="$1"; shift
-  if ! peer "$ns" up "${flags[@]}" "$@" >"$fixture/$ns/up.stdout" 2>&1; then
+  if ! peer_cli "$ns" up "${flags[@]}" "$@" >"$fixture/$ns/up.stdout" 2>&1; then
     echo ACTUAL_PEER_JOIN_COMMAND_FAILED "$ns"; return 1
   fi
 }
 safe_status() {
   ns="$1"
-  peer "$ns" status --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); m=s.get("management",{}); q=s.get("signal",{}); print(bool(m.get("connected")),bool(q.get("connected")))'
+  timeout 6 ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" status --json 2>/dev/null | python3 -c 'import json,sys; s=json.load(sys.stdin); m=s.get("management",{}); q=s.get("signal",{}); print(bool(m.get("connected")),bool(q.get("connected")))'
 }
 wait_connected() {
   ns="$1"
@@ -198,6 +199,10 @@ PY
   done
   ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); print("MANAGEMENT_PEER_COUNT",len(p))' || true
 }
+command -v tcpdump >/dev/null
+ip netns exec "$p1" tcpdump -i eth0 -U -w "$fixture/p1-control.pcap" "udp port 3478 or tcp port 443" >"$fixture/p1-pcap.log" 2>&1 &
+capture_pid=$!
+sleep 1
 for ns in "$p1" "$p2"; do
   if ! join "$ns" --hostname "$ns" --setup-key-file "$fixture/$ns/setup.key"; then diag; exit 1; fi
   rm -f "$fixture/$ns/setup.key"
@@ -218,7 +223,9 @@ print('ACTUAL_TWO_UNIQUE_SETUP_KEY_REGISTRATIONS_PASS')
 PY
 overlay() { ip -n "$1" -j -4 addr show dev wt0 | python3 -c 'import json,sys; print(next(a["local"] for i in json.load(sys.stdin) for a in i["addr_info"] if a["family"]=="inet"))'; }
 ip1=$(overlay "$p1");ip2=$(overlay "$p2")
-ip netns exec "$p2" python3 -m http.server 2222 --bind 0.0.0.0 -d "$fixture" >"$fixture/http.log" 2>&1 &
+mkdir "$fixture/http-root"
+printf "rwx-overlay-ok\n" > "$fixture/http-root/index.html"
+ip netns exec "$p2" python3 -m http.server 2222 --bind 0.0.0.0 -d "$fixture/http-root" >"$fixture/http.log" 2>&1 &
 # No direct underlay path from peer1 to peer2; manager forwarding disabled.
 test "$(ip netns exec "$mgmt" sysctl -n net.ipv4.ip_forward)" = 0
 ! ip netns exec "$p1" curl --noproxy '*' -fsS --max-time 3 http://192.0.2.6:2222/ >/dev/null 2>&1
@@ -233,10 +240,15 @@ overlay_probe() {
 if ! overlay_probe "$ip2"; then echo ACTUAL_RELAY_OVERLAY_TCP_TIMEOUT; diag; exit 1; fi
 # Actual overlay TCP can only traverse fixed relay; underlay between peers is
 # unreachable and QUIC path is refused by compiled custom transport.
+kill -INT "$capture_pid" 2>/dev/null || true; wait "$capture_pid" || true
+stun_packets=$(tcpdump -nr "$fixture/p1-control.pcap" "udp port 3478" 2>/dev/null | wc -l)
+control_packets=$(tcpdump -nr "$fixture/p1-control.pcap" "tcp port 443" 2>/dev/null | wc -l)
+[ "$stun_packets" = 0 ] && [ "$control_packets" -gt 0 ]
 echo ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS
+printf "ACTUAL_FORCE_RELAY_NO_STUN_PACKETS_PASS %s\n" "$stun_packets"
 # Existing setup key files removed. Reconnect without a setup key and require
 # unchanged peer identities, route/DNS baseline and application traffic.
-peer "$p1" down >"$fixture/$p1/down.stdout" 2>&1
+peer_cli "$p1" down >"$fixture/$p1/down.stdout" 2>&1
 sleep 3
 ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/down"
 cmp "$fixture/$p1/before" "$fixture/$p1/down"
@@ -254,7 +266,7 @@ PY
 for ns in "$p1" "$p2"; do ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/reconnect"; cmp "$fixture/$ns/before" "$fixture/$ns/reconnect"; done
 # Negative config from same trusted isolated server: foreign STUN endpoint
 # must be refused by actual custom client's control config path, no overlay.
-peer "$p1" down >/dev/null 2>&1
+peer_cli "$p1" down >/dev/null 2>&1
 server_stop
 # Use stock documented external STUN override; never actually host or contact it.
 sed '/  stunPorts: \[3478\]/a\  stuns:\n    - uri: "stun:169.254.169.254:3478"' "$fixture/manager.yaml" > "$fixture/manager-bad.yaml"
@@ -266,7 +278,7 @@ sleep 8
 ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/bad"
 cmp "$fixture/$p1/before" "$fixture/$p1/bad"
 echo ACTUAL_FOREIGN_ADVERTISED_STUN_FAIL_CLOSED_PASS
-peer "$p1" down >/dev/null 2>&1 || true
+peer_cli "$p1" down >/dev/null 2>&1 || true
 server_stop
 server_start "$fixture/manager.yaml"
 manager_health
@@ -276,7 +288,7 @@ wait_connected "$p2" || { diag; exit 1; }
 overlay_probe "$ip2" || { diag; exit 1; }
 # Bad TLS certificate on the exact approved IP. Verify custom daemon cannot
 # establish overlay, not just that an unrelated certificate was rejected.
-peer "$p1" down >/dev/null 2>&1
+peer_cli "$p1" down >/dev/null 2>&1
 server_stop
 sed "s|$fixture/server.crt|$fixture/wrong.crt|;s|$fixture/server.key|$fixture/wrong.key|" "$fixture/manager.yaml" > "$fixture/manager-wrong-tls.yaml"
 server_start "$fixture/manager-wrong-tls.yaml"
