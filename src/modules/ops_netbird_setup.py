@@ -31,6 +31,9 @@ MUTATING = {'netbird.setup.apply', 'netbird.setup.recover'}
 # Live management enrollment and ACL path remain separately gated.
 INSTALL_RELEASE_VERIFIED = True
 REMOTE_INSTALL_RELEASE_VERIFIED = True
+# Actual pinned ARM64 .deb installed locally and over authenticated pinned SSH
+# on disposable native aarch64 systemd hosts. Enrollment remains separate.
+ARM64_INSTALL_RELEASE_VERIFIED = True
 JOIN_RELEASE_VERIFIED = False
 STATE_DIR = Path('/var/lib/remnawave-maintenance/netbird-setup')
 TTL = 300
@@ -284,8 +287,10 @@ def _blocking(state,join,origin):
     require(not state['conflictingClient'],'Обнаружен сторонний Wiretrustee/NetBird клиент.')
     if not state['installed']:
         require(state['architecture'] in PACKAGES,'Нет проверенного пакета для этой архитектуры.')
-        require(state['architecture']=='amd64','Пакет ARM64 ещё не прошёл проверку установки на реальном хосте.')
+        require(state['architecture']=='amd64' or state['architecture']=='arm64' and ARM64_INSTALL_RELEASE_VERIFIED,'Пакет ARM64 ещё не прошёл проверку установки на реальном хосте.')
         require(not state['stale'] and not state['owned'],'Обнаружена прежняя конфигурация NetBird; нужна ручная проверка.')
+    if join:
+        require(state['architecture']=='amd64','Подключение NetBird на ARM64 ещё не прошло отдельную проверку.')
     if join and state['installed']:
         if state['managementConnected']:
             require(state['managementUrl']==origin and state.get('overlayAddress'),'Установленный NetBird подключён к другому адресу управления либо не имеет overlay IP.')
