@@ -1,0 +1,144 @@
+name: NetBird isolated TLS enrollment qualification retry with RFC5280 CA
+on:
+  push:
+    branches: [qualify/netbird-join-arm64-v63]
+    paths: ['.github/workflows/test-v63-netbird-join-r2.yml']
+permissions:
+  contents: read
+jobs:
+  join-local-fixture:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualify/netbird-join-arm64-v63'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(sha256sum src/modules/ops_netbird_setup.py | cut -d' ' -f1)" = 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02
+          sudo modprobe tun
+          sudo test -c /dev/net/tun
+          d=$(mktemp -d)
+          chmod 700 "$d"
+          trap 'sudo systemctl stop netbird >/dev/null 2>&1 || true; docker rm -f rwx-nb-server rwx-nb-proxy >/dev/null 2>&1 || true; sudo rm -rf "$d"' EXIT
+          # The management endpoint is a reserved .test hostname on this disposable runner only.
+          echo '127.0.0.1 nb-qual.test' | sudo tee -a /etc/hosts >/dev/null
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=RWX-NB-QUAL-CA -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' -keyout "$d/ca.key" -out "$d/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=nb-qual.test -keyout "$d/server.key" -out "$d/server.csr" >/dev/null 2>&1
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:nb-qual.test\nextendedKeyUsage=serverAuth\n' >"$d/server.ext"
+          openssl x509 -req -in "$d/server.csr" -CA "$d/ca.crt" -CAkey "$d/ca.key" -CAcreateserial -days 2 -extfile "$d/server.ext" -out "$d/server.crt" >/dev/null 2>&1
+          sudo cp "$d/ca.crt" /usr/local/share/ca-certificates/rwx-nb-qual.crt
+          sudo update-ca-certificates >/dev/null
+          mkdir "$d/data"
+          cat >"$d/config.yaml" <<EOF
+          server:
+            listenAddress: ":80"
+            exposedAddress: "https://nb-qual.test:443"
+            stunPorts: [3478]
+            metricsPort: 9090
+            healthcheckAddress: ":9000"
+            logLevel: "error"
+            logFile: "console"
+            authSecret: "$(openssl rand -base64 32 | tr -d '=')"
+            dataDir: "/var/lib/netbird"
+            auth:
+              issuer: "https://nb-qual.test/oauth2"
+              signKeyRefreshEnabled: true
+              sessionCookieEncryptionKey: "$(openssl rand -base64 32)"
+              dashboardRedirectURIs:
+                - "https://nb-qual.test/nb-auth"
+                - "https://nb-qual.test/nb-silent-auth"
+              cliRedirectURIs:
+                - "http://localhost:53000/"
+            reverseProxy:
+              trustedHTTPProxies: ["172.17.0.1/32"]
+            store:
+              engine: "sqlite"
+              encryptionKey: "$(openssl rand -base64 32)"
+          EOF
+          # Start local TLS reverse proxy; all listening ports bind host loopback only.
+          cat >"$d/Caddyfile" <<'EOF'
+          {
+            admin off
+            auto_https disable_redirects
+          }
+          https://nb-qual.test {
+            bind 127.0.0.1
+            tls /fixture/server.crt /fixture/server.key
+            @grpc header Content-Type application/grpc*
+            reverse_proxy @grpc h2c://127.0.0.1:18081
+            reverse_proxy 127.0.0.1:18081
+          }
+          EOF
+          docker pull caddy:2.10.2 >/dev/null
+          docker pull netbirdio/netbird-server:0.86.1 >/dev/null
+          docker run --name rwx-nb-proxy -d --network host -v "$d:/fixture:ro" caddy:2.10.2 caddy run --config /fixture/Caddyfile >/dev/null
+          # Exact release has embedded IdP. Keep management bound to loopback. Caddy verifies TLS from clients.
+          docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p 127.0.0.1:3478:3478/udp -e NB_SETUP_PAT_ENABLED=true -v "$d/config.yaml:/etc/netbird/config.yaml:ro" -v "$d/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
+          for i in $(seq 1 30); do
+            if curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null; then break; fi
+            sleep 2
+          done
+          curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          echo REAL_LOCAL_TLS_MANAGEMENT_READY
+          sudo env PYTHONPATH="$PWD/src/modules" python3 - <<'PY'
+          import os,secrets,uuid,urllib.request,json
+          from pathlib import Path
+          import ops_netbird_setup as n
+          from ops_bridge import BridgeError
+          origin="https://nb-qual.test"
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def api(path,body=None,token=None):
+              headers={"Content-Type":"application/json"}
+              if token: headers["Authorization"]="Token "+token
+              req=urllib.request.Request(origin+path, data=json.dumps(body).encode() if body is not None else None,headers=headers)
+              with opener.open(req,timeout=12) as r:
+                  return json.load(r)
+          # Setup-local owner and tokens are ephemeral; never printed or uploaded.
+          tok=api("/api/setup",{"email":"rwx-qual@example.test","name":"Qualification","password":secrets.token_urlsafe(32),"create_pat":True,"pat_expire_in":1})["personal_access_token"]
+          key=api("/api/setup-keys",{"name":"rwx-once","type":"one-off","expires_in":86400,"auto_groups":[],"usage_limit":1},tok)["key"]
+          assert n.KEY.fullmatch(key), "Official key format rejected by product"
+          try:
+              n.management_url(origin)
+          except Exception: print("STABLE_PRIVATE_ORIGIN_REJECTED")
+          else: raise AssertionError("private origin should remain rejected by planner")
+          assert not n.JOIN_RELEASE_VERIFIED
+          l=n.Local()
+          baseline=n._inspect(l)
+          assert baseline["architecture"]=="amd64" and baseline["tun"] and baseline["requirements"] and not baseline["installed"]
+          assert l.run(n._install_script("amd64"),timeout=140)=="INSTALLED"
+          before=n._inspect(l)
+          assert n._same_routes(baseline,before) and before["owned"] and not before["managementConnected"]
+          # This deliberately calls the exact low-level join path, NOT _apply
+          # or a planner bypass. Public-origin production gate remains disabled.
+          bad=uuid.uuid4().hex
+          try:
+              l.run(n._join_script(str(uuid.uuid4()),"rwx-invalid",origin,bad),timeout=65)
+          except BridgeError:
+              assert l.run(n._finish_join_script(bad,down=True),timeout=30)=="JOIN_FINISHED\\n" or not Path(n.MARKER).parent.joinpath("join-"+bad).exists()
+              clean=n._inspect(l)
+              assert not clean["managementConnected"] and n._same_routes(clean,before)
+              print("INVALID_KEY_ROLLBACK_PASS")
+          else:
+              raise AssertionError("invalid key unexpectedly accepted")
+          op=uuid.uuid4().hex
+          assert l.run(n._join_script(key,"rwx-qual",origin,op),timeout=65)=="JOIN_SUBMITTED"
+          current=n._wait_join(l,origin)
+          assert current["managementConnected"] and current["signalConnected"] and current["overlayAddress"]
+          assert n._same_routes(current,before),"existing route or DNS changed"
+          peers=api("/api/peers",token=tok)
+          assert any(p.get("ip")==current["overlayAddress"] and p.get("name")=="rwx-qual" for p in peers)
+          l.run(n._finish_join_script(op),timeout=15)
+          assert not Path(n.MARKER).parent.joinpath("join-"+op).exists()
+          assert not list(Path("/run").glob("rwx-netbird-key.*"))
+          try:
+              l.run(n._join_script(key,"rwx-qual",origin,uuid.uuid4().hex),timeout=20)
+          except BridgeError:
+              assert n._inspect(l)["managementConnected"]
+              print("CONNECTED_PEER_REPEAT_REFUSED")
+          else:
+              raise AssertionError("existing live peer registration repeated")
+          print("ACTUAL_LOCAL_TLS_SETUP_KEY_JOIN_PASS")
+          PY
