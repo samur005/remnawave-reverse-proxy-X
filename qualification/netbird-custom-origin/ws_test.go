@@ -37,5 +37,11 @@ func TestRWXFixedActualTLSWebSocketRelay(t *testing.T){
     ctx,cancel=context.WithTimeout(context.Background(),time.Second);defer cancel()
     conn,e=d.Dial(ctx,"rels://"+rwxorigin.LabHost+":443","")
     if e==nil{conn.Close();t.Fatal("accepted relay redirect")}
+    srv.Close()
+    l2,e:=net.Listen("tcp4",rwxorigin.LabIP+":443");if e!=nil{t.Fatal(e)}
+    wrong:=&http.Server{Handler:handler};go wrong.Serve(tls.NewListener(l2,mk("wrong.example.net")));defer wrong.Close()
+    ctx2,cancel2:=context.WithTimeout(context.Background(),time.Second);defer cancel2()
+    conn,e=d.Dial(ctx2,"rels://"+rwxorigin.LabHost+":443","")
+    if e==nil{conn.Close();t.Fatal("accepted wrong relay TLS identity")}
     t.Log("ACTUAL_PINNED_TLS_WEBSOCKET_RELAY_HANDSHAKE_PROOF_PASS")
 }
