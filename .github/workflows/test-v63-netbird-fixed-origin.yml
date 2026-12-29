@@ -1,0 +1,199 @@
+name: NetBird fixed self-hosted real daemon cgroup and TLS qualification
+on:
+  push:
+    branches: [candidate/v63-netbird-fixed-origin]
+    paths: ['.github/workflows/test-v63-netbird-fixed-origin.yml']
+permissions:
+  contents: read
+jobs:
+  daemon:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v63-netbird-fixed-origin'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only 34ec61fd1f10f26058f6f058113833c125c1c014 HEAD)" = ".github/workflows/test-v63-netbird-fixed-origin.yml"
+          python3 -m unittest discover -s tests -p 'ops_netbird_fixed_origin_test.py' -v
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          cat > "$RUNNER_TEMP/rwx-fixed-origin-lab.sh" <<'FIXTURE'
+          set -euo pipefail
+          [ "$GITHUB_ACTIONS" = true ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]
+          [ "$(id -u)" = 0 ] && [ ! -e /var/lib/remnawave-netbird-wizard ] && [ ! -e /etc/systemd/system/netbird.service.d ]
+          src="$PWD"
+          dir=$(mktemp -d /root/rwx-nb-fixed.XXXXXXXX)
+          chmod 700 "$dir"
+          cleanup() { systemctl stop netbird >/dev/null 2>&1 || true; docker rm -f rwx-nb-proxy rwx-nb-server >/dev/null 2>&1 || true; [ ! -f "$dir/canary.pid" ] || kill "$(cat "$dir/canary.pid")" 2>/dev/null || true; }
+          trap cleanup EXIT
+          modprobe tun
+          test -c /dev/net/tun
+          # RFC5737 addresses never leave this disposable runner. No production
+          # IP, route, firewall or host is touched.
+          ip address add 192.0.2.10/32 dev lo
+          ip address add 192.0.2.11/32 dev lo
+          gw=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+          echo "192.0.2.10 nb-qual.test" >> /etc/hosts
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=RWX-NB-QUAL-CA -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'subjectKeyIdentifier=hash' -keyout "$dir/ca.key" -out "$dir/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey rsa:2048 -nodes -subj /CN=nb-qual.test -keyout "$dir/server.key" -out "$dir/server.csr" >/dev/null 2>&1
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:nb-qual.test\nextendedKeyUsage=serverAuth\n' >"$dir/server.ext"
+          openssl x509 -req -in "$dir/server.csr" -CA "$dir/ca.crt" -CAkey "$dir/ca.key" -CAcreateserial -days 2 -extfile "$dir/server.ext" -out "$dir/server.crt" >/dev/null 2>&1
+          cp "$dir/ca.crt" /usr/local/share/ca-certificates/rwx-qual-ca.crt
+          update-ca-certificates >/dev/null
+          mkdir "$dir/data"
+          cat >"$dir/config.yaml" <<EOF
+          server:
+            listenAddress: ":80"
+            exposedAddress: "https://nb-qual.test:443"
+            stunPorts: [3478]
+            metricsPort: 9090
+            healthcheckAddress: ":9000"
+            logLevel: "error"
+            logFile: "console"
+            authSecret: "$(openssl rand -base64 32 | tr -d '=')"
+            dataDir: "/var/lib/netbird"
+            auth:
+              issuer: "https://nb-qual.test/oauth2"
+              signKeyRefreshEnabled: true
+              sessionCookieEncryptionKey: "$(openssl rand -base64 32)"
+              dashboardRedirectURIs:
+                - "https://nb-qual.test/nb-auth"
+                - "https://nb-qual.test/nb-silent-auth"
+              cliRedirectURIs:
+                - "http://localhost:53000/"
+            reverseProxy:
+              trustedHTTPProxies: ["$gw/32"]
+            store:
+              engine: "sqlite"
+              encryptionKey: "$(openssl rand -base64 32)"
+          EOF
+          cat >"$dir/Caddyfile" <<EOF
+          {
+            admin off
+            auto_https disable_redirects
+          }
+          https://nb-qual.test {
+            bind 192.0.2.10
+            tls /fixture/server.crt /fixture/server.key
+            @grpc header Content-Type application/grpc*
+            reverse_proxy @grpc h2c://127.0.0.1:18081
+            reverse_proxy 127.0.0.1:18081
+          }
+          EOF
+          docker run --name rwx-nb-proxy -d --network host -v "$dir:/fixture:ro" caddy:2.10.2 caddy run --config /fixture/Caddyfile >/dev/null
+          docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p 192.0.2.10:3478:3478/udp -e NB_SETUP_PAT_ENABLED=true -v "$dir/config.yaml:/etc/netbird/config.yaml:ro" -v "$dir/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
+          for i in $(seq 1 30); do curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null && break; sleep 2; done
+          curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          cat > "$dir/canary.py" <<'PY'
+          import socket,select,sys
+          sockets=[]
+          for ip in ('127.0.0.2','192.0.2.11'):
+              for mode in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+                  s=socket.socket(socket.AF_INET,mode)
+                  s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((ip,18880))
+                  if mode==socket.SOCK_STREAM:s.listen(10)
+                  sockets.append(s)
+          with open(sys.argv[1],'a',buffering=1) as f:
+              while True:
+                  for s in select.select(sockets,[],[],1)[0]:
+                      if s.type==socket.SOCK_STREAM:
+                          conn,addr=s.accept();conn.close()
+                      else:s.recvfrom(65535)
+                      print(s.getsockname(),s.type,file=f)
+          PY
+          python3 "$dir/canary.py" "$dir/canary.events" &
+          echo $! > "$dir/canary.pid"
+          sleep 1
+          env PYTHONPATH="$src/src/modules" RWX_FIX_DIR="$dir" python3 - <<'PY'
+          import os,uuid,secrets,json,urllib.request,subprocess,socket,time
+          from pathlib import Path
+          import ops_netbird_setup as n
+          import ops_netbird_fixed_origin as fixed
+          d=Path(os.environ['RWX_FIX_DIR']); origin='https://nb-qual.test'; ip='192.0.2.10'
+          opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+          def api(path,body=None,token=None):
+              headers={"Content-Type":"application/json"}
+              if token:headers["Authorization"]="Token "+token
+              req=urllib.request.Request(origin+path,data=json.dumps(body).encode() if body is not None else None,headers=headers)
+              with opener.open(req,timeout=12) as r:return json.load(r)
+          tok=api("/api/setup",{"email":"rwx-qual@example.test","name":"Qualification","password":secrets.token_urlsafe(32),"create_pat":True,"pat_expire_in":1})["personal_access_token"]
+          key=api("/api/setup-keys",{"name":"fixed-qual","type":"one-off","expires_in":86400,"auto_groups":[],"usage_limit":1},tok)["key"]
+          l=n.Local(); baseline=n._inspect(l)
+          assert l.run(n._install_script('amd64'),timeout=140)=='INSTALLED'
+          assert not n._inspect(l)['managementConnected']
+          # Actual product validator must refuse all private fixture addresses.
+          try:fixed.fixed_origin(origin,ip)
+          except ValueError:pass
+          else:raise AssertionError('Private fixture accepted as product input')
+          # Render genuine candidate text for a valid synthetic public spec,
+          # substituting only the isolated RFC5737 address/name for this lab.
+          fake=fixed.fixed_origin('https://mesh.example.net','8.8.8.8')
+          pol=fixed.render_policy(fake)
+          pol={k:v.replace('8.8.8.8',ip).replace('mesh.example.net','nb-qual.test') for k,v in pol.items()}
+          p=Path(fixed.POLICY_DIR);p.mkdir(mode=0o700)
+          for name in ('hosts','resolv.conf','nsswitch.conf'):
+              (p/name).write_text(pol[name]);(p/name).chmod(0o600)
+          # Independent canary TCP/UDP listeners must receive probes from
+          # an unrestricted host process. Then truncate before unit probes.
+          for forbidden in ('127.0.0.2','192.0.2.11'):
+              with socket.create_connection((forbidden,18880),timeout=2):pass
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(b'baseline',(forbidden,18880))
+          time.sleep(1);assert len((d/'canary.events').read_text().splitlines())>=4
+          (d/'canary.events').write_text('')
+          probe=p/'lab-probe.py'
+          probe.write_text("""import socket
+          ips={x[4][0] for x in socket.getaddrinfo('nb-qual.test',443,0,socket.SOCK_STREAM)}
+          assert ips=={'192.0.2.10'}, ips
+          with socket.create_connection(('nb-qual.test',443),timeout=2): pass
+          for ip in ('127.0.0.2','192.0.2.11'):
+              try: s=socket.create_connection((ip,18880),timeout=1)
+              except OSError: pass
+              else:
+                  s.close()
+                  raise SystemExit('forbidden TCP succeeded')
+              with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+                  try:s.sendto(b'forbidden',(ip,18880))
+                  except OSError:pass
+          print('DAEMON_CGROUP_POSITIVE_AND_NEGATIVE_TCP_UDP_PROBE_PASS')
+          """)
+          probe.chmod(0o700)
+          # Host DNS is deliberately adversarial; service private hosts must
+          # override it, and independent cgroup enforcement blocks literal IPs.
+          hosts=Path('/etc/hosts');hosts.write_text(hosts.read_text().replace('192.0.2.10 nb-qual.test','192.0.2.11 nb-qual.test'))
+          assert socket.getaddrinfo('nb-qual.test',443,0,socket.SOCK_STREAM)[0][4][0]=='192.0.2.11'
+          before=n._inspect(l); global_files={i:Path(i).read_bytes() for i in ('/etc/hosts','/etc/resolv.conf','/etc/nsswitch.conf')}
+          systemd=Path('/etc/systemd/system/netbird.service.d');systemd.mkdir(mode=0o755)
+          drop=systemd/'99-rwx-fixed-origin-lab.conf'
+          drop.write_text(pol['unit.conf']+f'ExecStartPre=/usr/bin/python3 {probe}\n')
+          subprocess.run(['systemctl','daemon-reload'],check=True)
+          subprocess.run(['systemctl','restart','netbird'],check=True,timeout=45)
+          time.sleep(1)
+          assert (d/'canary.events').read_text()=='','forbidden packets reached canary'
+          assert all(Path(i).read_bytes()==v for i,v in global_files.items())
+          assert n._same_routes(n._inspect(l),before)
+          print('ACTUAL_DAEMON_CGROUP_ADDRESS_AND_PRIVATE_DNS_PASS')
+          op=uuid.uuid4().hex
+          script=n._join_script(key,'rwx-fixed',origin,op)
+          script=script.replace('--disable-dns=true','--force-relay=true --allow-remote-jobs=false --disable-dns=true',1)
+          assert l.run(script,timeout=65)=='JOIN_SUBMITTED'
+          state=n._wait_join(l,origin)
+          assert n._same_routes(state,before)
+          assert all(Path(i).read_bytes()==v for i,v in global_files.items())
+          assert (d/'canary.events').read_text()==''
+          assert state['managementConnected'] and state['signalConnected'] and state['overlayAddress']
+          l.run(n._finish_join_script(op),timeout=15)
+          # Query actual daemon status, avoid dumping configuration or keys.
+          raw=subprocess.check_output(['netbird','status','--json'],timeout=10)
+          status=json.loads(raw)
+          relays=status.get('relays',{})
+          print('RELAY_STATUS_PRESENT',bool(relays))
+          print('ACTUAL_FIXED_ORIGIN_TLS_MANAGEMENT_SIGNAL_JOIN_PASS')
+          assert not fixed.FIXED_ORIGIN_JOIN_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          PY
+          FIXTURE
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-fixed-origin-lab.sh" </dev/null | tee "$RUNNER_TEMP/rwx-fixed-origin-lab.log"
+          grep -Fx 'ACTUAL_DAEMON_CGROUP_ADDRESS_AND_PRIVATE_DNS_PASS' "$RUNNER_TEMP/rwx-fixed-origin-lab.log"
+          grep -Fx 'ACTUAL_FIXED_ORIGIN_TLS_MANAGEMENT_SIGNAL_JOIN_PASS' "$RUNNER_TEMP/rwx-fixed-origin-lab.log"
