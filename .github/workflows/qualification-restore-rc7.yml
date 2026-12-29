@@ -10,6 +10,12 @@ jobs:
     if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/restore-rc7'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        crash: [precommit, postcommit]
+    env:
+      RWX_CRASH_MODE: ${{ matrix.crash }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -23,5 +29,5 @@ jobs:
           grep -Fx 'MIGRATION_RELEASE_VERIFIED=False' src/modules/ops_restore_cache_migration_plan.py
           command -v nft || { sudo apt-get update -qq; sudo apt-get install -y -qq nftables; }
           echo RESTORE_FIXTURE_RUN_START
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF bash tests/restore_http_fixture/run.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RWX_CRASH_MODE bash tests/restore_http_fixture/run.sh
 # Fresh qualification attempt after account verification; no release or main writes.
