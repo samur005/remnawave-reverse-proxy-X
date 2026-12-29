@@ -21,6 +21,6 @@ jobs:
           git diff --name-only 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD | grep -vE '^tests/restore_http_fixture/|^\.github/workflows/qualification-restore-http-rwx63.yml$' && exit 1 || true
           grep -Fx 'LIVE_RELEASE_VERIFIED=False' src/modules/ops_restore_entry.py
           grep -Fx 'MIGRATION_RELEASE_VERIFIED=False' src/modules/ops_restore_cache_migration_plan.py
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables
+          command -v nft || { sudo apt-get update -qq; sudo apt-get install -y -qq nftables; }
+          echo RESTORE_FIXTURE_RUN_START
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF bash tests/restore_http_fixture/run.sh
