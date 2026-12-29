@@ -1,0 +1,29 @@
+name: RC8 fixed NetBird origin plan API with mutation hard-closed
+on:
+  push:
+    branches: [candidate/v64-netbird-fixed-origin-api-gated]
+    paths: ['.github/workflows/test-v64-netbird-fixed-origin-api-gated.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v64-netbird-fixed-origin-api-gated'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only 63d15684e9759dc50a63ce1857ca4ff0ddad8424 HEAD)" = ".github/workflows/test-v64-netbird-fixed-origin-api-gated.yml"
+          python3 -m unittest discover -s tests -p 'ops_netbird_setup_test.py' -v
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          PYTHONPATH=src/modules python3 - <<'PY'
+          import ops_netbird_setup as n
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and n.ARM64_INSTALL_RELEASE_VERIFIED
+          assert not n.JOIN_RELEASE_VERIFIED and not n.FIXED_ORIGIN_JOIN_RELEASE_VERIFIED
+          assert not n._can_apply({"join":True,"nodeUuids":[]})
+          print("FIXED_ORIGIN_PLAN_API_MUTATION_HARD_CLOSED_PASS")
+          PY
