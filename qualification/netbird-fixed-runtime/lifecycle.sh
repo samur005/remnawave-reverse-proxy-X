@@ -136,7 +136,50 @@ paths=rt.RuntimePaths(marker=str(d/"owned"/"install-v1"),fixed=str(d/"owned"/"fi
 origin="https://mesh.example.net";pin="8.8.4.4";op="a"*32
 if action=="preflight": script=rt.preflight_script(origin,pin,op,paths,True)
 elif action=="activate": script=rt.activation_script(origin,pin,op,paths)
-elif action=="join": script=rt.join_script(origin,pin,op,(d/"setup.key").read_text(),name,paths)
+elif action=="join":
+    script=rt.join_script(origin,pin,op,(d/"setup.key").read_text(),name,paths)
+    # Diagnostic run only: preserve commands, limits, and exit status. Never
+    # print the script, setup key, profile content, or raw CLI output.
+    owned=rt._owned_runtime();verify=rt._verify_active()
+    assert script.count(owned)==1 and script.count(verify)==1
+    script=script.replace(owned,owned+"printf 'JOIN_OWNERSHIP_PASS\\n'\n",1)
+    script=script.replace(verify,verify+"printf 'JOIN_RUNTIME_VERIFY_PASS\\n'\n",1)
+    before='d="$fixed/key-$op"'
+    assert script.count(before)==1
+    script=script.replace(before,"printf 'JOIN_DISCONNECTED_STATUS_PASS\\n'\n"+before,1)
+    cli=' >/dev/null 2>&1\nprintf \'FIXED_JOIN_SUBMITTED'
+    assert script.count(cli)==1
+    category=r'''
+rc=$?
+printf 'JOIN_CLI_EXIT %s\n' "$rc"
+python3 - "$d/cli.out" <<'RWX_JOIN_CLASS'
+import sys
+from pathlib import Path
+s=Path(sys.argv[1]).read_text(errors='replace').lower()
+groups={
+  'flag':('unknown flag','unknown shorthand flag','invalid argument'),
+  'current_user':('get current user','current requires','invoking user','unknown user'),
+  'active_profile':('get active profile','active profile state','profile not found','profile does not exist'),
+  'profile_access':('profile ownership','profile access','profile owner','permission denied','not authorized'),
+  'daemon_rpc':('unable to get daemon status','daemon connect','call service','rpc error','connection refused'),
+  'settings':('refused the settings update','setconfig','set config','failedprecondition'),
+  'key':('get setup key','setup key','setup-key'),
+  'login':('daemon up failed','login failed','login backoff','authentication'),
+  'origin':('fixed origin','unapproved','rwx_nb_fixed','fixed host','fixed ip'),
+  'tls':('certificate','x509','tls handshake'),
+  'dns':('no such host','lookup','dns'),
+  'network':('no route','network is unreachable','operation not permitted'),
+  'config':('failed to get config','config directory','failed to read','failed to write'),
+  'timeout':('deadline exceeded','timed out'),
+}
+for label,terms in groups.items():
+    count=sum(s.count(t) for t in terms)
+    if count:print('JOIN_CLI_ERROR_CLASS',label,count)
+print('JOIN_CLI_OUTPUT_PRESENT',bool(s))
+RWX_JOIN_CLASS
+exit "$rc"
+'''
+    script=script.replace(cli,' >"$d/cli.out" 2>&1 || {\n'+category+'}\nprintf \'FIXED_JOIN_SUBMITTED',1)
 elif action=="rollback": script=rt.rollback_script(origin,pin,op,paths)
 else:raise SystemExit(2)
 result=subprocess.run(["/bin/sh","-s"],input=script,text=True,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=90)
