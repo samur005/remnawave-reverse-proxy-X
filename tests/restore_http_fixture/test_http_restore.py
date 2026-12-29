@@ -9,7 +9,9 @@ from ops_restore_coordinator import restore_coordinated
 from ops_restore_transaction import Journal, RestoreTransactionError
 from ops_restore_ingress import IngressFence
 from ops_restore_live import NAMES, ROLES
-assert not entry.LIVE_RELEASE_VERIFIED # never arm production gate in fixture
+if os.environ.get('RWX_VM_RESUME')=='1':
+ assert pathlib.Path('/root/.rwx-ci-virgin-vm').is_file() and entry.LIVE_RELEASE_VERIFIED
+else: assert not entry.LIVE_RELEASE_VERIFIED # never arm production gate in fixture
 headers={'X-Forwarded-For':'127.0.0.1','X-Forwarded-Proto':'https','User-Agent':'Mozilla/5.0 (rwx63 restore HTTP isolated fixture)'}
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));token='';admin='';api_key=''
 def call(path,method='GET',body=None,status=(200,),auth='admin',port=3000):
@@ -154,7 +156,7 @@ def external_peer(snapshot):
         subprocess.run(['ip','link','del',v],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         subprocess.run(['ip','netns','del',ns],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
-def crash_during_restore(payload,mode,snapshot):
+def crash_during_restore(payload,mode,snapshot,vm_proof=None):
     pid=payload['restorePlanId']
     aim='app_start_intent' if mode=='precommit' else 'cutover_committed'
     with external_peer(snapshot) as (probe,dbip):
@@ -188,6 +190,23 @@ def crash_during_restore(payload,mode,snapshot):
                 with entry.non_restore_guard(entry.STATE_ROOT):raise AssertionError('unexpected maintenance permit during restore')
             except RestoreTransactionError:pass
             print('ACTUAL_MAINTENANCE_LOCK_REFUSED_DURING_RESTORE',mode,flush=True)
+            if vm_proof is not None:
+                # Only nested QEMU fixture. Preserve synthetic correlation data privately;
+                # disable automatic start for one boot so harness proves Docker restart
+                # policies, then enable/start exact service to run real auto_recovery.
+                assert pathlib.Path('/root/.rwx-ci-virgin-vm').is_file()
+                assert not shell(['ip','route','show','default'])
+                assert shell(['systemd-detect-virt','--vm']) in ('kvm','qemu')
+                assert receipt['safetyBackupId'] and backup._metadata(receipt['safetyBackupId'])['sha256']
+                vm_proof.update(payload=payload,mode=mode,bootId=LiveAdapter._boot_id(),phase=aim)
+                fd=os.open('/root/.rwx-ci-reboot-proof.json',os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW|os.O_WRONLY,0o600)
+                with os.fdopen(fd,'w') as out:json.dump(vm_proof,out,sort_keys=True);out.flush();os.fsync(out.fileno())
+                shell(['systemctl','disable','remnawave-maintenance.service'])
+                os.sync()
+                print('RWX_VM_HARD_POWER_NOW_'+mode,flush=True)
+                # Host CI SIGKILLs the whole QEMU machine; no simulated reboot.
+                time.sleep(900)
+                raise RuntimeError('VM host did not power cycle')
         finally:
             shell(['systemctl','kill','--signal=SIGKILL','--kill-whom=all','remnawave-maintenance.service'])
         print('ACTUAL_RESTORE_DAEMON_SIGKILL_AT_DURABLE_PHASE',mode,aim,flush=True)
@@ -289,8 +308,11 @@ def main():
     oldoid=db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')
     crash_mode=os.environ.get('RWX_CRASH_MODE','none')
     assert crash_mode in ('none','precommit','postcommit')
+    vm_proof=None
+    if os.environ.get('RWX_VM_CASE')==crash_mode and crash_mode in ('precommit','postcommit'):
+        vm_proof={'oldoid':oldoid,'sentinel':sentinel,'short':short,'beforeId':str(before['id']),'afterId':str(after['id']),'pw':pw,'apiKey':api_key}
     if crash_mode=='precommit':
-        crash_receipt=crash_during_restore(payload,crash_mode,snapshot)
+        crash_receipt=crash_during_restore(payload,crash_mode,snapshot,vm_proof)
         assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==oldoid
         assert valkey(1,'GET','rwx-fixture-original')==sentinel and db_sql('SELECT count(*) FROM users')=='2'
         token=api('/auth/login','POST',{'username':'fixture_admin','password':pw},(200,201),'none')['accessToken']
@@ -300,7 +322,7 @@ def main():
         assert plan['applyEnabled'] and plan['sha256']==sha
         payload={'backupId':bid,'sha256':sha,'restorePlanId':pid}
     elif crash_mode=='postcommit':
-        crash_receipt=crash_during_restore(payload,crash_mode,snapshot)
+        crash_receipt=crash_during_restore(payload,crash_mode,snapshot,vm_proof)
         assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==str(crash_receipt['stagedOid'])
         assert valkey(15,'GET','rwx-fixture-original')==sentinel and db_sql('SELECT count(*) FROM users')=='1'
         print('ACTUAL_POSTCOMMIT_DAEMON_CRASH_RECOVERED_CANDIDATE_WITHOUT_ROLLBACK',flush=True)
