@@ -6,7 +6,9 @@ import ops_backup_checker as backup
 import ops_backup_restore as planner
 from ops_restore_live import LiveAdapter
 from ops_restore_coordinator import restore_coordinated
-from ops_restore_transaction import Journal
+from ops_restore_transaction import Journal, RestoreTransactionError
+from ops_restore_ingress import IngressFence
+from ops_restore_live import NAMES, ROLES
 assert not entry.LIVE_RELEASE_VERIFIED # never arm production gate in fixture
 headers={'X-Forwarded-For':'127.0.0.1','X-Forwarded-Proto':'https','User-Agent':'Mozilla/5.0 (rwx63 restore HTTP isolated fixture)'}
 opener=urllib.request.build_opener(urllib.request.ProxyHandler({}));token='';admin='';api_key=''
@@ -124,6 +126,86 @@ def assert_denied(action,payload,confirm=False,auth='admin'):
     code,raw=call('/api/maintenance/execute','POST',{'action':action,'payload':payload,'confirm':confirm}, status=(200,400,401,403,404,422,503),auth=auth)
     assert code>=400 or json.loads(raw).get('ok') is False
 
+# Deliberately use an off-project peer namespace, not a Docker project member.
+# Baseline FORWARD rules are installed only in the disposable Actions runner.
+@contextlib.contextmanager
+def external_peer(snapshot):
+    ns='rwxci-peer';v='rwxci-host';p='rwxci-guest';bridge=snapshot['network']['bridge']
+    net='10.250.254.0/30'
+    assert not shell(['ip','netns','list'])
+    assert not shell(['ip','route','show',net])
+    rules=[['iptables','-I','FORWARD','1','-i',v,'-o',bridge,'-j','ACCEPT'],['iptables','-I','FORWARD','1','-i',bridge,'-o',v,'-j','ACCEPT']]
+    installed=[]
+    try:
+        shell(['ip','netns','add',ns]);shell(['ip','link','add',v,'type','veth','peer','name',p])
+        shell(['ip','link','set',p,'netns',ns]);shell(['ip','addr','add','10.250.254.1/30','dev',v]);shell(['ip','link','set',v,'up'])
+        shell(['ip','-n',ns,'addr','add','10.250.254.2/30','dev',p]);shell(['ip','-n',ns,'link','set',p,'up']);shell(['ip','-n',ns,'link','set','lo','up'])
+        shell(['ip','-n',ns,'route','add',snapshot['network']['subnet'],'via','10.250.254.1'])
+        for rule in rules: shell(rule);installed.append(rule)
+        dbip=json.loads(shell(['docker','inspect','remnawave-db']))[0]['NetworkSettings']['Networks']['remnawave-network']['IPAddress']
+        def probe():
+            return subprocess.run(['ip','netns','exec',ns,'python3','-c','import socket,sys; socket.create_connection((sys.argv[1],5432),timeout=1).close()',dbip],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=3).returncode==0
+        assert probe() and connect(dbip,5432) and connect('127.0.0.1',6767),'fixture baseline peer/direct/published connection not established'
+        print('FIXTURE_EXTERNAL_PEER_BASELINE_ACTUALLY_CONNECTED',flush=True)
+        yield probe,dbip
+    finally:
+        for rule in reversed(installed):
+            delete=rule[:];delete[1]='-D';del delete[3];shell(delete)
+        subprocess.run(['ip','link','del',v],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        subprocess.run(['ip','netns','del',ns],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+
+def crash_during_restore(payload,mode,snapshot):
+    pid=payload['restorePlanId']
+    aim='app_start_intent' if mode=='precommit' else 'cutover_committed'
+    with external_peer(snapshot) as (probe,dbip):
+        try: response=maint('backup.restore.apply',payload,True);assert response.get('jobId')
+        except (OSError,urllib.error.URLError):pass
+        deadline=time.monotonic()+240;seen=False
+        while time.monotonic()<deadline:
+            try:
+                a=entry._active(entry.STATE_ROOT)
+                if a and a[0].get('restorePlanId')==pid and a[2]==aim:
+                    shell(['systemctl','kill','--signal=SIGSTOP','--kill-whom=all','remnawave-maintenance.service'])
+                    seen=True;break
+                if a and a[0].get('restorePlanId')==pid and a[2] in entry.TERMINAL:break
+            except (OSError,ValueError,RestoreTransactionError):pass
+            time.sleep(.025)
+        assert seen,'journal target was not observed before operation concluded'
+        try:
+            ptr,work,phase=entry._active(entry.STATE_ROOT)
+            assert ptr['restorePlanId']==pid and phase==aim,'phase changed before actual process freeze'
+            receipt=Journal(work/'journal.json').load();context=receipt['context']
+            assert entry.maintenance_blocked(entry.STATE_ROOT)
+            for r in ROLES:
+                conf=json.loads(shell(['docker','inspect',NAMES[r]]))[0]['HostConfig']['RestartPolicy']
+                assert conf['Name']=='no'
+            assert IngressFence(run=LiveAdapter(workdir=work).run,name=context['fence'],bridge=snapshot['network']['bridge'],subnet=snapshot['network']['subnet']).verify()
+            assert not connect('127.0.0.1',6767) and not connect(dbip,5432) and not probe()
+            assert not connect('127.0.0.1',8080)
+            print('ACTUAL_FROZEN_DAEMON_HOST_DIRECT_EXTERNAL_PEER_FENCE_AND_RESTARTS_OK',mode,flush=True)
+            # The active restore lock is held by the real frozen daemon.
+            try:
+                with entry.non_restore_guard(entry.STATE_ROOT):raise AssertionError('unexpected maintenance permit during restore')
+            except RestoreTransactionError:pass
+            print('ACTUAL_MAINTENANCE_LOCK_REFUSED_DURING_RESTORE',mode,flush=True)
+        finally:
+            shell(['systemctl','kill','--signal=SIGKILL','--kill-whom=all','remnawave-maintenance.service'])
+        print('ACTUAL_RESTORE_DAEMON_SIGKILL_AT_DURABLE_PHASE',mode,aim,flush=True)
+        # Real systemd automatic restart invokes production auto_recover.
+        expect='rolled_back' if mode=='precommit' else 'completed'
+        def recovered():
+            a=entry._active(entry.STATE_ROOT)
+            return a and a[0].get('restorePlanId')==pid and a[2]==expect and not entry.maintenance_blocked(entry.STATE_ROOT)
+        wait(recovered,240,'actual automatic daemon crash recovery '+mode)
+        wait(lambda:socket_call('capabilities').get('ok'),60,'automatic daemon recovered')
+        for r in ROLES:
+            conf=json.loads(shell(['docker','inspect',NAMES[r]]))[0]['HostConfig']['RestartPolicy']
+            assert conf['Name']==context['restartPolicies'][r]
+        assert probe() and connect(dbip,5432) and connect('127.0.0.1',6767)
+        assert not IngressFence(run=LiveAdapter(workdir=work).run,name=context['fence'],bridge=snapshot['network']['bridge'],subnet=snapshot['network']['subnet'])._table()
+        print('ACTUAL_RECOVERED_KERNEL_FENCE_RELEASE_AND_RESTART_POLICY_REENTRY',mode,flush=True)
+        return receipt
+
 def main():
     global admin,api_key,token
     assert os.environ.get('GITHUB_ACTIONS')=='true'
@@ -205,11 +287,29 @@ def main():
     assert s['lastRestorePhase']=='request_refused'
     print('HTTP_EXPLICIT_CONFIRMATION_AND_ARCHIVE_BINDING_REFUSED_NO_TICKET_CONSUMED',flush=True)
     oldoid=db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')
+    crash_mode=os.environ.get('RWX_CRASH_MODE','none')
+    assert crash_mode in ('none','precommit','postcommit')
+    if crash_mode=='precommit':
+        crash_receipt=crash_during_restore(payload,crash_mode,snapshot)
+        assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==oldoid
+        assert valkey(1,'GET','rwx-fixture-original')==sentinel and db_sql('SELECT count(*) FROM users')=='2'
+        token=api('/auth/login','POST',{'username':'fixture_admin','password':pw},(200,201),'none')['accessToken']
+        assert api('/users/'+str(after['id']),auth='api')['username']=='fixture_after_backup' and sub_html(short)
+        print('ACTUAL_PRECOMMIT_DAEMON_CRASH_ROLLBACK_ORIGINAL_OID_USERS_CACHE_SUBSCRIPTION_OK',flush=True)
+        plan=job('backup.restore.plan',{'backupId':bid});pid=plan['restorePlanId']
+        assert plan['applyEnabled'] and plan['sha256']==sha
+        payload={'backupId':bid,'sha256':sha,'restorePlanId':pid}
+    elif crash_mode=='postcommit':
+        crash_receipt=crash_during_restore(payload,crash_mode,snapshot)
+        assert db_sql('SELECT oid FROM pg_database WHERE datname=current_database()')==str(crash_receipt['stagedOid'])
+        assert valkey(15,'GET','rwx-fixture-original')==sentinel and db_sql('SELECT count(*) FROM users')=='1'
+        print('ACTUAL_POSTCOMMIT_DAEMON_CRASH_RECOVERED_CANDIDATE_WITHOUT_ROLLBACK',flush=True)
     # Real web admin dispatch. The app may close in the middle of sending a
     # response; durable correlator, not a second apply, resolves its outcome.
-    try:response=maint('backup.restore.apply',payload,True);assert response.get('jobId')
-    except (OSError,urllib.error.URLError) as exc:
-        print('HTTP_SUBMIT_CONNECTION_DROPPED_CORRELATE_DURABLE_STATUS_ONLY',type(exc).__name__,flush=True)
+    if crash_mode!='postcommit':
+        try:response=maint('backup.restore.apply',payload,True);assert response.get('jobId')
+        except (OSError,urllib.error.URLError) as exc:
+            print('HTTP_SUBMIT_CONNECTION_DROPPED_CORRELATE_DURABLE_STATUS_ONLY',type(exc).__name__,flush=True)
     deadline=time.monotonic()+300
     phases=set()
     while time.monotonic()<deadline:
