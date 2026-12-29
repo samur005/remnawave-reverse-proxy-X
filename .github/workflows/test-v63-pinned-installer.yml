@@ -1,0 +1,40 @@
+name: Verify final installer x.18 with exact RC6 source and archive pins
+on:
+  push:
+    branches: [release/v63-rc6-lock-pinned-installer]
+    paths: ['.github/workflows/test-v63-pinned-installer.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-rc6-lock-pinned-installer'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git show -s --format=%P 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d)" = 'adde212507dae8d71900d97ce5d3b32cde87108e 7acfeb7bb4fa8280181b3e4ce1285c76ff596170'
+          test "$(git diff --name-only 38a9f0fd8a3d6b4057ef10874aaac38bd3d0692d HEAD)" = '.github/workflows/test-v63-pinned-installer.yml'
+          grep -Fx 'SCRIPT_VERSION="3.8.4-x.18"' install_remnawave.sh
+          grep -Fx 'RWX_MAINTENANCE_COMMIT="7acfeb7bb4fa8280181b3e4ce1285c76ff596170"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_ID="sha256:ffd7aa4399b523bb5272777845616dd6d12f43329399df625169b6d8ff1c7258"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_CONFIG="sha256:3549de50acf410cd436bafa1afbc0338b16642698c464af92a243750025c4ebc"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_SHA="5436864c829320c293d37c304660c87e48c7c5dfdd05c27037c5a16c453fce13"' src/modules/edition.sh
+          grep -Fx 'RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc6-lock/image-3.4.11-x.37-v63-rc6-lock-linux-amd64.tar.gz"' src/modules/edition.sh
+          grep -Fx 'REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc6-lock"' src/modules/edition.sh
+          bash -n install_remnawave.sh src/modules/edition.sh
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          python3 - <<'PY'
+          import sys,hashlib,pathlib
+          sys.path.insert(0,'src/modules')
+          import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c, ops_reverse_cascade as r
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          assert not d.SUPPORTED and not c.SUPPORTED and not r.SUPPORTED
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_netbird_setup.py').read_bytes()).hexdigest()=='7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02'
+          PY
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
+          echo V63_PINNED_INSTALLER_EXACT_SMOKE_OK
