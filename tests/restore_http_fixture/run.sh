@@ -24,30 +24,39 @@ case "$id" in
  *) echo 'Unexpected source backend ID' >&2; exit 1 ;;
 esac
 test "$(docker image inspect --format '{{index .Config.Labels "io.remnawave.restore-cache-seed-guard"}}' "$src")" = v2
-# Exercise shipped compiled transport implementation with the one gate active
-# on an isolated local child image. Exact copied source image remains unchanged.
-js="$(docker run --rm --network none --entrypoint sh "$src" -c 'find /opt/app/dist -type f -name maintenance.transport.js')"
-test "$(wc -l <<< "$js")" = 1
-test -n "$js"; test "${js#/opt/app/dist/}" != "$js"
-cid="$(docker create --network none "$src")"
-docker cp "$cid:$js" /tmp/rwx-restore-transport.js
-python3 - <<'PY'
+# The release uses a minified Rspack bundle, so the transport flag cannot
+# safely be patched in the compiled binary. Recompile exact Git source with
+# one audited boolean change, and install only resulting app.js in a local
+# disposable child image. No source production gate or registry modified.
+build=/tmp/rwx-restore-ci-backend
+test ! -e "$build"
+mkdir -m 700 "$build"
+git -C "$build" init -q
+git -C "$build" fetch --depth=1 https://github.com/samur005/backend-X.git 340fd198d1a36a721abc24919c951b1e6ee5ccae
+git -C "$build" checkout --detach -q FETCH_HEAD
+test "$(git -C "$build" rev-parse HEAD)" = 340fd198d1a36a721abc24919c951b1e6ee5ccae
+python3 - "$build/src/modules/maintenance/maintenance.transport.ts" <<'PY'
 from pathlib import Path
-p=Path('/tmp/rwx-restore-transport.js')
+import sys
+p=Path(sys.argv[1])
 raw=p.read_bytes()
-a=b'exports.RESTORE_TRANSPORT_WRITES_ENABLED = false;'; b=b'exports.RESTORE_TRANSPORT_WRITES_ENABLED = true;'
+a=b'export const RESTORE_TRANSPORT_WRITES_ENABLED: boolean = false;';b=b'export const RESTORE_TRANSPORT_WRITES_ENABLED: boolean = true;'
 assert raw.count(a)==1 and raw.count(b)==0
 candidate=raw.replace(a,b,1)
 assert candidate.replace(b,a,1)==raw
 p.write_bytes(candidate)
 PY
-docker cp /tmp/rwx-restore-transport.js "$cid:$js"
+test "$(git -C "$build" diff --name-only)" = src/modules/maintenance/maintenance.transport.ts
+docker run --rm -v "$build:/opt/app" -w /opt/app node:24.22-trixie-slim sh -ec 'npm ci --prefer-offline --no-audit --no-fund; npm run migrate:generate; npm run build; test -s dist/app.js; node --check dist/app.js'
+test -s "$build/dist/app.js"
+test -s "$build/dist/processors.js"
+cid="$(docker create --network none "$src")"
+docker cp "$build/dist/app.js" "$cid:/opt/app/dist/app.js"
 docker commit "$cid" rwx-restore-ci/fixture-only:transport-on >/dev/null
 docker rm "$cid" >/dev/null
-rm /tmp/rwx-restore-transport.js
 test "$(docker image inspect --format '{{.Id}}' "$src")" = "$id"
 test "$(docker image inspect --format '{{index .Config.Labels "io.remnawave.restore-cache-seed-guard"}}' rwx-restore-ci/fixture-only:transport-on)" = v2
-echo EXACT_RELEASE_IMAGE_TEST_ONLY_TRANSPORT_GATE_DERIVATION_OK
+echo EXACT_RELEASE_SOURCE_RECOMPILED_TEST_ONLY_TRANSPORT_GATE_OK
 # Host exact stable install; assert gates remain disabled initially.
 bash "$here/src/modules/ops-install.sh" --install
 mkdir -m 700 /opt/remnawave
