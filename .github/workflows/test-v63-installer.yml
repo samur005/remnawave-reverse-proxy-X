@@ -1,4 +1,4 @@
-name: Verify RC6 qualified NetBird remote install-only gate and immutable maintenance source
+name: Verify RC6 qualified NetBird remote install-only gate and immutable maintenance source on narrow-lock backend
 on:
   push:
     branches: [release/v63-candidate-rc6-remote-install]
@@ -27,7 +27,9 @@ jobs:
           PY
           # Only runner-local pin is substituted; branch installer remains intentionally unusable.
           sed -i 's/@RC6_UNPUBLISHED_SOURCE_COMMIT@/7acfeb7bb4fa8280181b3e4ce1285c76ff596170/' src/modules/edition.sh
-          # Test host modules against the exact currently stable gated backend,
+          # Test host modules against the exact independently qualified narrow-lock backend,
           # without changing staged RC6 source pins.
-          sed -i -e 's/3.4.11-x.37-v62-rc5/3.4.11-x.37-v62-route-gate-hotfix/g' -e 's/8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014/6a20481ea453229920d9d73b5f143cf542a94a052341d3c4495fe67168e6c7e9/g' -e 's/5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62/e8ffb6842d1393dea00b98abfb1150a77529064f602e7817123a0b578e6422f2/g' -e 's/31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6/2afd5689b1be269531e6bf2450cf97f8ad7d75d24fd2c80297cced9f31b960ff/g' src/modules/edition.sh
+          sed -i -e 's/3.4.11-x.37-v62-rc5/3.4.11-x.37-v62-route-lock-hotfix/g' -e 's/8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014/e373edac291e48fb754f51880380ae511056ecb873a7d441a1e359417ec01f85/g' -e 's/5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62/cf5c7ef043c43d27257b19b42be8f25317d8fa106acda1f122b13d13d9bd377b/g' -e 's/31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6/9510bb1c42425deaa8575cafe3489eb3571a8c1f5ba9d78a7fcd202859e69a64/g' src/modules/edition.sh
+          grep -Fq '3.4.11-x.37-v62-route-lock-hotfix' src/modules/edition.sh
+          grep -Fq '9510bb1c42425deaa8575cafe3489eb3571a8c1f5ba9d78a7fcd202859e69a64' src/modules/edition.sh
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
