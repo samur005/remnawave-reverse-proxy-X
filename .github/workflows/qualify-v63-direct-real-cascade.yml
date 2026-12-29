@@ -36,3 +36,5 @@ jobs:
         Path('tests/.qualify-direct-panel-fixture.sh').write_text(s.replace(marker,'bash "$here/tests/qualification_direct_cascade_fixture.sh"\n'+marker))
         PY
         sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/.qualify-direct-panel-fixture.sh
+
+# Retry qualification after GitHub account verification was restored.
