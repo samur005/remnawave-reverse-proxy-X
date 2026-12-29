@@ -89,6 +89,31 @@ command -v systemctl >/dev/null && command -v systemd-run >/dev/null && command 
 '''
 
 
+def _wait_exact_daemon(executable):
+    # Type=simple can report active before execve. Require the exact
+    # executable and responding Unix RPC socket, with bounded startup wait.
+    # No substitute executable, bypass or weaker policy on timeout.
+    return f'''wanted={executable}
+ready=0
+for attempt in $(seq 1 12); do
+  if systemctl is-active --quiet "$service"; then
+    pid=$(systemctl show "$service" -p MainPID --value)
+    case "$pid" in
+      ''|0|*[!0-9]*) ;;
+      *) if [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$wanted" ] && [ -S "${{socket#unix://}}" ] && timeout 1 "$wanted" --daemon-addr "$socket" status --json >/dev/null 2>&1; then
+           ready=1
+           break
+         fi ;;
+    esac
+  fi
+  sleep .25
+done
+[ "$ready" = 1 ]
+[ "$(systemctl show "$service" -p MainPID --value)" = "$pid" ]
+[ "$(readlink "/proc/$pid/exe")" = "$wanted" ]
+'''
+
+
 def _stock_disconnected():
     return '''[ -f "$marker" ] && [ ! -L "$marker" ]
 [ "$(stat -c '%u:%a' "$marker")" = 0:600 ]
@@ -96,11 +121,7 @@ def _stock_disconnected():
 [ "$(cat "$marker")" = remnawave-netbird-v1 ]
 [ "$(dpkg-query -W -f='${Version}' netbird)" = 0.86.1 ]
 [ -f "$stock" ] && [ ! -L "$stock" ]
-systemctl is-active --quiet "$service"
-pid=$(systemctl show "$service" -p MainPID --value)
-case "$pid" in ''|0|*[!0-9]*) exit 5 ;; esac
-[ "$(readlink "/proc/$pid/exe")" = "$stock" ]
-[ -z "$(systemctl show "$service" -p DropInPaths --value)" ]
+'''+_wait_exact_daemon('"$stock"')+'''[ -z "$(systemctl show "$service" -p DropInPaths --value)" ]
 timeout 10 "$stock" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{}).get("connected") is False and v.get("signal",{}).get("connected") is False'
 '''
 
@@ -188,6 +209,7 @@ def render_unit(origin,pin,operation,paths=DEFAULT):
     # Unit-local mounts, no global DNS/route/firewall edits. Userspace bind
     # proxy preserves relay traffic without widening denied loopback/raw.
     return f'''[Service]
+Type=exec
 ExecStart=
 ExecStart={p}/netbird --daemon-addr unix://{paths.socket} --log-file {p}/logs/client.log service run --config {p}/etc/config.json
 IPAddressAllow=
@@ -222,11 +244,7 @@ def _owned_runtime():
 
 
 def _verify_active():
-    return '''systemctl is-active --quiet "$service"
-pid=$(systemctl show "$service" -p MainPID --value)
-case "$pid" in ''|0|*[!0-9]*) exit 5 ;; esac
-[ "$(readlink "/proc/$pid/exe")" = "$fixed/netbird" ]
-printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
+    return _wait_exact_daemon('"$fixed/netbird"')+'''printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
 [ "$(systemctl show "$service" -p DropInPaths --value)" = "$drop" ]
 systemctl show "$service" -p IPAddressDeny --value | grep -Eq '(^| )((0\\.0\\.0\\.0/0)|(any))( |$)'
 systemctl show "$service" -p IPAddressDeny --value | grep -Eq '(^| )((::/0)|(any))( |$)'
@@ -250,7 +268,7 @@ undo() {{
       systemctl stop "$service" || exit 9
       rm -- "$drop"; rmdir -- "$dropdir" || exit 9
       systemctl daemon-reload && systemctl start "$service" || exit 9
-      ( {_stock_disconnected()} ) || exit 9
+      ( {_stock_disconnected()} )
     elif [ -e "$drop" ] || [ -L "$drop" ]; then exit 9
     fi
     if [ -d "$dropdir" ] && [ ! -L "$dropdir" ]; then rmdir -- "$dropdir" || exit 9; fi
