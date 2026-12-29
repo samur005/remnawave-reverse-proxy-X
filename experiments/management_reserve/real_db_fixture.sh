@@ -283,7 +283,7 @@ data_probe
 cd "$backend"
 cp "$src/backend_db_fixture.ts" .rwx-db-fixture.ts
 ip netns exec rwx-backend-real node node_modules/prisma/build/index.js migrate deploy
-docker exec rwx-pg-real psql -U fixture_admin -d postgres -Atc 'select count(*) from _prisma_migrations where finished_at is not null and rolled_back_at is null' | grep -Fx 171
+docker exec rwx-pg-real psql -U fixture_admin -d postgres -Atc 'select count(*) from _prisma_migrations where finished_at is not null and rolled_back_at is null' | grep -Fx "${RWX_EXPECT_MIGRATIONS:?}"
 docker exec rwx-cache-real valkey-cli -n 15 SET rwx-lab-sentinel unchanged | grep -Fx OK
 run_health(){
   ip netns exec rwx-backend-real node --import tsx .rwx-db-fixture.ts "$root" "$1"
@@ -291,6 +291,7 @@ run_health(){
   docker exec rwx-cache-real valkey-cli -n 15 GET rwx-lab-sentinel | grep -Fx unchanged
 }
 run_health initialize
+run_health expiry
 # Block only one direct management path (not SSH or another node).
 ip netns exec rwx-panel-real nft insert rule inet rwx_real forward iifname rwx-p3 ip daddr 10.219.1.2 tcp dport 2222 reject with tcp reset comment direct-test
 run_health direct-drop
