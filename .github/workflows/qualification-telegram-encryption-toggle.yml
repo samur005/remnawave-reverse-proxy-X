@@ -1,0 +1,49 @@
+name: Telegram encryption mode qualification
+on:
+  push:
+    branches: ['candidate/telegram-encryption-toggle']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ddfbaef731bccf03760d9c13942accab27749de8
+          persist-credentials: false
+      - run: python3 -m unittest discover -s tests -p ops_telegram_backup_test.py
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: samur005/backend-X
+          ref: 5cadd992a4c5804e81fbf038ea03706fcfa0e05c
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: |
+          ./node_modules/.bin/tsc --target es2022 --module commonjs --moduleResolution node --types node --esModuleInterop --skipLibCheck --strict --outDir /tmp/telegram-transport src/modules/maintenance/maintenance.transport.test.ts
+          node --test /tmp/telegram-transport/src/modules/maintenance/maintenance.transport.test.js
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: samur005/frontend-X
+          ref: f7d7890c93c5dfeae8a2aab332f87459205dd76f
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: node --experimental-strip-types --test tests/telegram-backup.test.mjs tests/maintenance.test.mjs
+      - run: npm run typecheck
+      - run: npm run cb
