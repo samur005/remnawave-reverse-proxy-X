@@ -24,7 +24,9 @@ class Remote:
         if s==n._INSPECT:return json.dumps(self.state)
         self.commands.append(s)
         if 'dpkg --force-confold --install' in s:
+            arch=self.state['architecture']
             self.state=state(True,False,True)
+            self.state['architecture']=arch
             return 'INSTALLED'
         if 'netbird up --setup-key-file' in s:
             if self.fail_join:raise n.b.BridgeError('fixture failure')
@@ -67,11 +69,20 @@ class Tests(unittest.TestCase):
         self.assertEqual(j.count(KEY),1);self.assertIn('--setup-key-file',j);self.assertNotIn('--setup-key '+KEY,j)
         for arg in ('--disable-dns=true','--disable-client-routes=true','--disable-server-routes=true','--disable-firewall=false'):
             self.assertIn(arg,j)
-    def test_arm64_package_catalogued_but_real_install_blocked(self):
+    def test_arm64_install_gate_is_separate_from_join(self):
         self.assertIn('arm64',n.PACKAGES)
+        self.panel.state['architecture']='arm64';self.node.state['architecture']='arm64'
+        with patch.object(n,'ARM64_INSTALL_RELEASE_VERIFIED',False),self.assertRaises(n.b.BridgeError):self.plan(nodes=[NODE])
+        self.assertEqual(self.panel.commands,[]); self.assertEqual(self.node.commands,[])
+        with self.assertRaises(n.b.BridgeError):self.plan(join=True,nodes=[NODE])
+        self.panel.state['architecture']='amd64'
+        with self.assertRaises(n.b.BridgeError):self.plan(join=True,nodes=[NODE])
         self.panel.state['architecture']='arm64'
-        with self.assertRaises(n.b.BridgeError):self.plan()
-        self.assertEqual(self.panel.commands,[])
+        p=self.plan(nodes=[NODE]);self.assertTrue(p['applyEnabled'])
+        r=n._apply(None,p['planId'],{});self.assertEqual(r['state'],'completed')
+        self.assertTrue(all(x['architecture']=='arm64' and x['routeDnsPreserved'] for x in r['results']))
+        for peer in (self.panel,self.node):
+            self.assertIn(n.PACKAGES['arm64'][0],peer.commands[0]);self.assertIn('netbird_'+n.VERSION+'_linux_arm64.deb',peer.commands[0])
     def test_plan_and_install_only_selected_hosts(self):
         p=self.plan(nodes=[NODE]);self.assertEqual([x['target'] for x in p['targets']],['panel',NODE]);self.assertTrue(p['applyEnabled'])
         r=n._apply(None,p['planId'],{});self.assertEqual(r['state'],'completed')
