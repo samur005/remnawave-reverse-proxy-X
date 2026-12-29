@@ -18,7 +18,7 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(sha256sum src/modules/ops_netbird_setup.py | cut -d' ' -f1)" = 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash -s <<'FIXTURE'
+          cat > "$RUNNER_TEMP/rwx-netbird-join-test.sh" <<'FIXTURE'
           set -euo pipefail
           source "$PWD/tests/release_fresh_smoke.sh"
           # Source keeps the actual exact RC6 fixture running in this shell.
@@ -179,5 +179,8 @@ jobs:
           print("ACTUAL_TWO_PEER_OVERLAY_AND_PUBLIC_TCP_FROM_RC6_PASS")
           PY
           FIXTURE
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-netbird-join-test.sh" </dev/null | tee "$RUNNER_TEMP/rwx-netbird-join-test.log"
+          grep -Fx 'ACTUAL_REMOTE_ENROLMENT_PLAN_APPLY_PASS' "$RUNNER_TEMP/rwx-netbird-join-test.log"
+          grep -Fx 'ACTUAL_TWO_PEER_OVERLAY_AND_PUBLIC_TCP_FROM_RC6_PASS' "$RUNNER_TEMP/rwx-netbird-join-test.log"
 
 # Rerun after account email verification (2026-12-29 UTC).
