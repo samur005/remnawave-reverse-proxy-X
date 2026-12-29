@@ -43,7 +43,8 @@ SUPPORTED = frozenset({
 MUTATING = SUPPORTED - {"telegram.status"}
 DEFAULT_PROXY = {"mode":"direct","enabled":False,"host":"","port":1080,"username":"","password":"","nodeUuid":""}
 DEFAULT = {"token":"","chatId":"","recipient":"","intervalHours":24,"scheduleEnabled":False,
-           "nextAt":None,"verified":False,"lastResult":None,"lastAt":None,"proxy":DEFAULT_PROXY}
+           "nextAt":None,"verified":False,"lastResult":None,"lastAt":None,"proxy":DEFAULT_PROXY,
+           "encryptionEnabled":False,"plaintextAcknowledged":False}
 ENV = {"PATH":"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin","LANG":"C","HOME":"/root"}
 
 
@@ -67,6 +68,9 @@ def load():
         s=os.fstat(f.fileno())
         require(stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid() and not s.st_mode&0o077 and s.st_size<16384)
         item=json.load(f)
+    # Existing releases only allowed encrypted exports. Never silently downgrade them.
+    if isinstance(item,dict) and set(item)==set(DEFAULT)-{"encryptionEnabled","plaintextAcknowledged"}:
+        item.update(encryptionEnabled=True,plaintextAcknowledged=False)
     require(isinstance(item,dict) and set(item)==set(DEFAULT) and isinstance(item["proxy"],dict) and set(item["proxy"])==set(DEFAULT_PROXY))
     validate_config(item, allow_blank=True)
     validate_proxy(item["proxy"], persisted=True)
@@ -81,8 +85,16 @@ def save(item):
 
 
 def validate_config(c,allow_blank=False):
-    for k,pattern in (("token",TOKEN),("chatId",CHAT),("recipient",AGE)):
+    require(type(c["encryptionEnabled"]) is bool and type(c["plaintextAcknowledged"]) is bool)
+    for k,pattern in (("token",TOKEN),("chatId",CHAT)):
         require(isinstance(c[k],str) and (bool(pattern.fullmatch(c[k])) or allow_blank and c[k]==""))
+    require(isinstance(c["recipient"],str) and (bool(AGE.fullmatch(c["recipient"])) or
+            (not c["encryptionEnabled"] or allow_blank) and c["recipient"]==""))
+    if c["encryptionEnabled"]:
+        require(not c["plaintextAcknowledged"])
+    else:
+        require(c["plaintextAcknowledged"] or allow_blank and not c["token"] and not c["chatId"],
+                "Подтвердите риск отправки архива без шифрования.")
     require(type(c["intervalHours"]) is int and c["intervalHours"] in INTERVALS and type(c["scheduleEnabled"]) is bool)
 
 
@@ -108,7 +120,8 @@ def public_state(c):
     return {"status":"ok","tokenConfigured":bool(c["token"]),"chatId":c["chatId"],"recipient":c["recipient"],
             "intervalHours":c["intervalHours"],"scheduleEnabled":c["scheduleEnabled"],"nextAt":c["nextAt"],
             "verified":c["verified"],"lastResult":c["lastResult"],"lastAt":c["lastAt"],
-            "ageInstalled":bool(shutil.which("age")),
+            "ageInstalled":bool(shutil.which("age")),"encryptionEnabled":c["encryptionEnabled"],
+            "plaintextAcknowledged":c["plaintextAcknowledged"],
             "proxy":{k:p[k] for k in ("mode","enabled","host","port","username","nodeUuid")} | {"passwordConfigured":bool(p["password"])}}
 
 
@@ -293,8 +306,9 @@ def verify_recipient(recipient):
 
 def require_ready(c,verified=True):
     validate_config(c)
-    require(shutil.which("age"),"Установите age для шифрования архива.")
-    verify_recipient(c["recipient"])
+    if c["encryptionEnabled"]:
+        require(shutil.which("age"),"Установите age для шифрования архива.")
+        verify_recipient(c["recipient"])
     require(not verified or c["verified"],"Сначала отправьте и проверьте тестовое сообщение.")
     require(c["proxy"]["mode"]=="direct" or c["proxy"]["enabled"],"Прокси остановлен.")
 
@@ -313,21 +327,34 @@ def send_archive(c,ident):
         require(hashlib.file_digest(plain,"sha256").hexdigest()==entry["sha256"],"Контрольная сумма бэкапа неверна.")
         plain.seek(0)
         with tempfile.TemporaryDirectory(prefix="rwx-tg-",dir=STATE_DIR) as tmp:
-            out=Path(tmp)/ (ident+".age")
-            with os.fdopen(os.open(out,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as enc:
-                try:res=subprocess.run(["age","--encrypt","--recipient",c["recipient"]],stdin=plain,stdout=enc,stderr=subprocess.DEVNULL,timeout=90,check=False,env=ENV)
-                except (OSError,subprocess.SubprocessError):raise ValueError("Не удалось зашифровать архив.") from None
-                require(res.returncode==0,"Шифрование age не удалось.")
-            require(0<out.stat().st_size<=MAX_UPLOAD,"Зашифрованный файл превышает лимит Telegram.")
-            # age's fixed native binary header. Never fall back to plaintext.
-            with out.open("rb") as f:require(f.read(len(b"age-encryption.org/v1"))==b"age-encryption.org/v1")
-            receipt=call(c,"sendDocument",{"document":"@"+str(out)+";type=application/octet-stream;filename="+ident+".age",
-                "caption":"Зашифрованный резервный архив Remnawave X","protect_content":"true"})
+            encrypted=c["encryptionEnabled"]
+            filename=ident+(".age" if encrypted else "")
+            out=Path(tmp)/filename
+            with os.fdopen(os.open(out,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600),"wb") as destination:
+                if encrypted:
+                    try:res=subprocess.run(["age","--encrypt","--recipient",c["recipient"]],stdin=plain,stdout=destination,stderr=subprocess.DEVNULL,timeout=90,check=False,env=ENV)
+                    except (OSError,subprocess.SubprocessError):raise ValueError("Не удалось зашифровать архив.") from None
+                    require(res.returncode==0,"Шифрование age не удалось.")
+                else:
+                    # A separate, explicitly authorised mode; never fall back from age failures.
+                    # Copy the already verified file descriptor, not a mutable pathname.
+                    left=entry["sizeBytes"]
+                    while left:
+                        chunk=plain.read(min(left,1024*1024))
+                        require(bool(chunk),"Архив изменился во время чтения.")
+                        destination.write(chunk);left-=len(chunk)
+                    require(not plain.read(1),"Архив изменился во время чтения.")
+            require(0<out.stat().st_size<=MAX_UPLOAD,"Файл превышает лимит Telegram.")
+            with out.open("rb") as f:
+                if encrypted:require(f.read(len(b"age-encryption.org/v1"))==b"age-encryption.org/v1")
+                else:require(out.stat().st_size==entry["sizeBytes"] and hashlib.file_digest(f,"sha256").hexdigest()==entry["sha256"],"Архив изменился во время чтения.")
+            receipt=call(c,"sendDocument",{"document":"@"+str(out)+";type=application/octet-stream;filename="+filename,
+                "caption":"Зашифрованный резервный архив Remnawave X" if encrypted else "Резервный архив Remnawave X (без шифрования)","protect_content":"true"})
             doc=receipt.get("document")
-            require(isinstance(doc,dict) and doc.get("file_name")==ident+".age" and
+            require(isinstance(doc,dict) and doc.get("file_name")==filename and
                     type(doc.get("file_size")) is int and doc["file_size"]==out.stat().st_size,
-                    "Telegram не подтвердил имя и размер зашифрованного файла.")
-    return {"status":"ok","backupId":ident,"encrypted":True}
+                    "Telegram не подтвердил имя и размер файла.")
+    return {"status":"ok","backupId":ident,"encrypted":c["encryptionEnabled"]}
 
 
 def fresh_send(c,ident=None):
@@ -373,12 +400,15 @@ def dispatch(action,payload):
     if action=="telegram.status":
         require(not payload);return public_state(c)
     if action=="telegram.configure":
-        require(set(payload)=={"token","chatId","recipient","intervalHours","scheduleEnabled"})
+        legacy={"token","chatId","recipient","intervalHours","scheduleEnabled"}
+        require(set(payload) in (legacy,legacy|{"encryptionEnabled","plaintextAcknowledged"}))
+        # Legacy clients always require age. A newer client must explicitly request plaintext.
+        if set(payload)==legacy:payload={**payload,"encryptionEnabled":True,"plaintextAcknowledged":False}
         t=payload["token"] if payload["token"] is not None else c["token"]
         new={**c,**payload,"token":t}
         validate_config(new)
-        if shutil.which("age"):verify_recipient(new["recipient"])
-        changed=any(new[k]!=c[k] for k in ("token","chatId","recipient"))
+        if new["encryptionEnabled"] and shutil.which("age"):verify_recipient(new["recipient"])
+        changed=any(new[k]!=c[k] for k in ("token","chatId","recipient","encryptionEnabled","plaintextAcknowledged"))
         if changed:
             require(not new["scheduleEnabled"],"После смены получателя сначала выполните тест.")
             reset_verification(new)
