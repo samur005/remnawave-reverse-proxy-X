@@ -2,6 +2,7 @@ package rwxorigin
 
 import (
     "errors"
+    "google.golang.org/protobuf/proto"
     mgm "github.com/netbirdio/netbird/shared/management/proto"
 )
 
@@ -24,4 +25,20 @@ func (p Policy) ValidateConfig(cfg *mgm.NetbirdConfig, initial bool)error {
         if err:=p.ValidateRelayURLs(relay.GetUrls());err!=nil{return err}
     }
     return nil
+}
+
+ // SanitizeConfig recognizes only the stock local STUN advertisement on the
+ // already approved host:3478, then removes it before any engine/relay dial.
+ // Force-relay never consumes a STUN/TURN endpoint in this narrow mode.
+func (p Policy) SanitizeConfig(cfg *mgm.NetbirdConfig, initial bool)(*mgm.NetbirdConfig,error){
+    if cfg==nil {return nil,p.ValidateConfig(nil,initial)}
+    c:=proto.Clone(cfg).(*mgm.NetbirdConfig)
+    for _,s:=range c.GetStuns(){
+        if s==nil || s.GetUri()!="stun:"+p.Host()+":3478" || s.GetProtocol()!=mgm.HostConfig_UDP {
+            return nil,errors.New("foreign STUN endpoint unsupported")
+        }
+    }
+    c.Stuns=nil
+    if err:=p.ValidateConfig(c,initial);err!=nil{return nil,err}
+    return c,nil
 }
