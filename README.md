@@ -32,12 +32,12 @@ The reverse proxy runs on NGINX or Caddy. The architecture is built for speed: X
 
 | Version | Systems | Web server | Privileges |
 |:---:|:---:|:---:|:---:|
-| 3.8.4-x.20 | Debian 11/12, Ubuntu 22.04/24.04 | NGINX or Caddy | root |
+| 3.8.4-x.21 | Debian 11/12, Ubuntu 22.04/24.04 | NGINX or Caddy | root |
 
 > [!IMPORTANT]
 > The script was tested in a KVM virtualization environment. For proper operation, you will need your own domain. It is recommended to run with root privileges on a freshly installed system.
 
-> **Remnawave X RC8:** Installer `3.8.4-x.20` selects the verified [RC8 backend](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc8-direct) and the pinned Node-X release on a fresh install or update. The RC8 backend and pinned Node-X images are Linux amd64 only. The web panel's automatic NetBird JOIN, reserve management SSH failover and live database/cache restore writes remain disabled; the CLI and read-only planning features are separate.
+> **Remnawave X RC9:** Installer `3.8.4-x.21` selects the verified [RC9 backend](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc9-telegram) and the pinned Node-X release on a fresh install or update. The RC9 backend and pinned Node-X images are Linux amd64 only. The web panel's automatic NetBird JOIN, reserve management SSH failover and live database/cache restore writes remain disabled; the CLI and read-only planning features are separate. New Telegram backup settings default to encryption off; the existing encrypted configuration is preserved. Unencrypted exports require explicit risk acknowledgement and verification.
 
 ### Deployment Modes
 
