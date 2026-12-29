@@ -197,11 +197,11 @@ async function main(){
     else if(stage==='direct-drop')await directDrop();
     else if(stage==='recovered')await recovered();
     else if(stage==='ssh-drop')await reserveDropped();
-    else if(stage==='broker-restarted'){
+    else if(stage==='broker-restarted'||stage==='reconnected'){
       const m=manager();for(const n of [1,2]){
         const s=await state(m,n,'direct');assert.equal((await m.probe(s,'reverse')).health,'verified');assert.equal(await routeHealth(m,cfg(n).nodeUuid),'verified');
       }
-      await queueDrain();
+      if(stage==='broker-restarted')await queueDrain();
     }else throw Error('unknown stage');
     assert.equal(await subscriberSnapshot(),pem('subscriber-snapshot.json'));
     console.log('REAL_DB_SUBSCRIPTION_ROWS_UNCHANGED_'+stage.toUpperCase().replaceAll('-','_')+'_OK');
