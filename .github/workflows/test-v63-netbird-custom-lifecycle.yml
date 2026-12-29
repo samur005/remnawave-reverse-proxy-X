@@ -18,7 +18,7 @@ jobs:
       - run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git diff --name-only 17a40fe696d616eb317f60b757610a74d821b9ec HEAD)" = ".github/workflows/test-v63-netbird-custom-lifecycle.yml"
+          test "$(git diff --name-only bbe81089785567839cdbb86db7f3f20ff9b67e3c HEAD)" = ".github/workflows/test-v63-netbird-custom-lifecycle.yml"
           root="$RUNNER_TEMP/netbird-rwx-lifecycle"
           mkdir "$root"
           git -C "$root" init -q
