@@ -1,0 +1,33 @@
+name: Verify RC6 qualified NetBird remote install-only gate and immutable maintenance source
+on:
+  push:
+    branches: [release/v63-candidate-rc6-remote-install]
+    paths: ['.github/workflows/test-v63-installer.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-candidate-rc6-remote-install'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          python3 - <<'PY'
+          import sys, hashlib, pathlib
+          sys.path.insert(0,'src/modules')
+          import ops_netbird_setup as n, ops_direct_cascade as d, ops_certificates as c
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED and not n.JOIN_RELEASE_VERIFIED
+          assert not d.SUPPORTED and not c.SUPPORTED
+          assert hashlib.sha256(pathlib.Path('src/modules/ops_netbird_setup.py').read_bytes()).hexdigest()=='7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02'
+          PY
+          # Only runner-local pin is substituted; branch installer remains intentionally unusable.
+          sed -i 's/@RC6_UNPUBLISHED_SOURCE_COMMIT@/7acfeb7bb4fa8280181b3e4ce1285c76ff596170/' src/modules/edition.sh
+          # Test host modules against the exact currently stable gated backend,
+          # without changing staged RC6 source pins.
+          sed -i -e 's/3.4.11-x.37-v62-rc5/3.4.11-x.37-v62-route-gate-hotfix/g' -e 's/8912cf105ab3611efcf35c27b5fd0ee6eaa07855e04ddfbc6a3364d55e33c014/6a20481ea453229920d9d73b5f143cf542a94a052341d3c4495fe67168e6c7e9/g' -e 's/5ed47d042bba08798c558a12215ee622a3f826741a5c3734f3931d79a6246f62/e8ffb6842d1393dea00b98abfb1150a77529064f602e7817123a0b578e6422f2/g' -e 's/31957a197dda4cd97ccf85aab57fc37632184d10c3c741bbef2c20addc561bd6/2afd5689b1be269531e6bf2450cf97f8ad7d75d24fd2c80297cced9f31b960ff/g' src/modules/edition.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash tests/release_fresh_smoke.sh
