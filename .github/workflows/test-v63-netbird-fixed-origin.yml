@@ -178,7 +178,22 @@ jobs:
           op=uuid.uuid4().hex
           script=n._join_script(key,'rwx-fixed',origin,op)
           script=script.replace('--disable-dns=true','--force-relay=true --allow-remote-jobs=false --disable-dns=true',1)
-          assert l.run(script,timeout=65)=='JOIN_SUBMITTED'
+          # Diagnose the previous instant JOIN failure without echoing the
+          # setup key, daemon tokens, log lines or config content.
+          help_text=subprocess.check_output(['netbird','up','--help'],timeout=10,text=True)
+          print('CLI_FORCE_RELAY_HELP', '--force-relay' in help_text, 'CLI_REMOTE_JOBS_HELP', '--allow-remote-jobs' in help_text)
+          script=script.replace('$v6 >/dev/null 2>&1','$v6 > "$d/diag" 2>&1 || { rc=$?; python3 - "$d/diag" <<\'RWX_DIAG\'\nimport sys\ns=open(sys.argv[1]).read().lower()\nfor category,terms in {"unknown-flag":["unknown flag","unknown shorthand"],"tls":["certificate","x509","tls"],"dns":["lookup","no such host"],"permission":["permission denied","operation not permitted"],"refused":["connection refused"],"timeout":["context deadline","timed out"],"invalid-key":["setup key","setup-key"],"daemon":["daemon","rpc"]}.items():\n    if any(t in s for t in terms):print("JOIN_FAILURE_CATEGORY",category)\nRWX_DIAG\nexit "$rc"; }',1)
+          p=subprocess.run(['/bin/sh','-s'],input=script.encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=65)
+          print('JOIN_COMMAND_EXIT',p.returncode)
+          for line in p.stdout.decode('utf-8','replace').splitlines():
+              if line.startswith('JOIN_FAILURE_CATEGORY ') and line.split()[-1] in ('unknown-flag','tls','dns','permission','refused','timeout','invalid-key','daemon'):print(line)
+          if p.returncode:
+              # Journal categories only; never emit raw daemon logs.
+              log=subprocess.run(['journalctl','-u','netbird','--no-pager','-n','100'],stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10).stdout.decode('utf-8','replace').lower()
+              for category,terms in {'tls':['certificate','x509'],'dns':['lookup','no such host'],'permission':['permission denied','operation not permitted'],'timeout':['context deadline','timed out'],'relay':['relay'],'signal':['signal'],'management':['management']}.items():
+                  if any(t in log for t in terms):print('JOIN_JOURNAL_CATEGORY',category)
+              raise AssertionError('Fixed-origin join command failed')
+          assert p.stdout.decode('utf-8').strip()=='JOIN_SUBMITTED'
           state=n._wait_join(l,origin)
           assert n._same_routes(state,before)
           assert all(Path(i).read_bytes()==v for i,v in global_files.items())
