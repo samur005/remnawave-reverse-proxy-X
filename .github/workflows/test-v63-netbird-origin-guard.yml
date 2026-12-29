@@ -1,0 +1,28 @@
+name: NetBird target origin preflight guard, JOIN stays disabled
+on:
+  push:
+    branches: [candidate/v63-netbird-join-origin-guard]
+    paths: ['.github/workflows/test-v63-netbird-origin-guard.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v63-netbird-join-origin-guard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$(git diff --name-only b5694c1892367243639b8e1f42d479111d561fcb HEAD)" = ".github/workflows/test-v63-netbird-origin-guard.yml"
+          python3 -m unittest discover -s tests -p 'ops_netbird_setup_test.py' -v
+          python3 -m unittest discover -s tests -p 'ops_*test.py'
+          PYTHONPATH=src/modules python3 - <<'PY'
+          import ops_netbird_setup as n
+          assert n.INSTALL_RELEASE_VERIFIED and n.REMOTE_INSTALL_RELEASE_VERIFIED
+          assert not n.JOIN_RELEASE_VERIFIED
+          print("TARGET_DNS_PREFLIGHT_ONLY_JOIN_GATE_STAYS_CLOSED_PASS")
+          PY
