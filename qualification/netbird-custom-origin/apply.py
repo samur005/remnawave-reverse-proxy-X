@@ -48,7 +48,7 @@ s=s[:i]+'''    p, err := rwxorigin.FromEnvironment()
     if err != nil || certPool == nil { certPool = embeddedroots.Get() }
     transportOption := grpc.WithTransportCredentials(credentials.NewTLS(p.TLS(certPool)))
 '''+s[j:];f.write_text(s)
-patch(p,'\topts = append(opts, extraOpts...)\n\n\tconn, err := grpc.DialContext(connCtx, addr, opts...)','\topts = append(opts, extraOpts...)\n\topts = append(opts, transportOption, grpc.WithAuthority(p.Authority()))\n\n\tconn, err := grpc.DialContext(connCtx, "passthrough:///"+p.Authority(), opts...)')
+patch(p,'\topts = append(opts, extraOpts...)\n\n\tconn, err := grpc.DialContext(connCtx, addr, opts...)','\topts = append(opts, extraOpts...)\n\topts = append(opts, transportOption, grpc.WithAuthority(p.Host()))\n\n\tconn, err := grpc.DialContext(connCtx, "passthrough:///"+p.Authority(), opts...)')
 p='shared/relay/client/dialer/ws/ws.go'
 patch(p,'\tnbnet "github.com/netbirdio/netbird/client/net"','\t"github.com/netbirdio/netbird/shared/rwxorigin"')
 patch(p,'\twsURL, err := prepareURL(address)','''    p,err:=rwxorigin.FromEnvironment()
