@@ -86,7 +86,7 @@ cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_ca
 ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
 7a6384925f8578f8272af62f28286c77270dc489582951b3b68be78f87080ff7  ops_direct_cascade.py
 7a62fe330cb143efa5751adb64fe010e8af1862f2406cb80662950bf97b2cb02  ops_netbird_setup.py
-c505d0bc1ecc1bdc5779092ad65edc849a12603ab99fddb2696403461037eb6e  ops_certificates.py
+95dac963b2cd8f75e19edfe86a532fa37384e8594fc53e9df14a669980a58c0c  ops_certificates.py
 RWX_MANIFEST
     # Reinstall preflight and actual installation can invoke this twice.
     # Reuse only a byte-exact installed service plus healthy local socket.
