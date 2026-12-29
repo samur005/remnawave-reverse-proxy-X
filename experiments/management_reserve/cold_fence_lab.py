@@ -62,7 +62,7 @@ class Fence:
     def pg(self,sql):
         return docker("exec",PG,"psql","-U",OWNER,"-d","postgres","-At","-v","ON_ERROR_STOP=1","-c",sql)
     def redis(self,*args):
-        return docker("exec","-e","VALKEYCLI_AUTH="+self.cfg["cacheOwner"],CACHE,"valkey-cli","--user",OWNER,"--raw",*args)
+        return docker("exec","-e","VALKEYCLI_AUTH="+self.cfg["cacheOwner"],CACHE,"valkey-cli","--user",OWNER,"-n","1","--raw",*args)
     def app(self):
         obj=json.loads(docker("inspect",APP))[0]
         require(obj["Image"] in IMAGE_IDS and obj["Config"]["Image"]==IMAGE)
