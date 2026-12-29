@@ -14,6 +14,7 @@ def call(path,method='GET',body=None,status=(200,),auth='admin',port=3000):
  h=dict(headers)
  if auth=='admin' and token:h.update({'Authorization':'Bearer '+token,'X-Remnawave-Client-Type':'browser'})
  elif auth=='api' and api_key:h.update({'Authorization':'Bearer '+api_key})
+ if path.startswith('/sub/') and port==8081:h['Accept']='text/html,application/xhtml+xml'
  if body is not None:h['Content-Type']='application/json'
  req=urllib.request.Request('http://127.0.0.1:'+str(port)+path, data=None if body is None else json.dumps(body).encode(),headers=h,method=method)
  try:r=opener.open(req,timeout=30)
@@ -236,6 +237,9 @@ if __name__=='__main__':
     try:sys.exit(main())
     except Exception as e:
         print('HTTP_RESTORE_FIXTURE_FAILED',type(e).__name__,__import__('traceback').extract_tb(e.__traceback__)[-1].lineno,flush=True)
+        if isinstance(e,RuntimeError):
+            reason=str(e)
+            if __import__('re').fullmatch(r'(GET|POST) /(?:api/[a-zA-Z0-9_/-]+)? HTTP [0-9]{3} expected \([0-9, ]+\) error [a-zA-Z0-9_-]+',reason):print('FIXTURE_SAFE_HTTP_FAILURE',reason,flush=True)
         # Only redacted fixed tokens or final phase; no raw error, path,
         # private archive, auth data, environment or config dump.
         sys.exit(1)
