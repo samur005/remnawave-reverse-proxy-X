@@ -62,8 +62,8 @@ def render_policy(spec: FixedOrigin) -> dict[str,str]:
     if spec!=checked:raise ValueError('Invalid fixed management spec')
     return {
         'hosts':f'127.0.0.1 localhost\n::1 localhost\n{spec.ip} {spec.host}\n',
-        'resolv.conf':'nameserver 127.0.0.1\noptions attempts:1 timeout:1\n',
-        'nsswitch.conf':'passwd: files\ngroup: files\nshadow: files\nhosts: files\nnetworks: files\nprotocols: files\nservices: files\n',
+        'resolv.conf':f'nameserver {spec.ip}\noptions attempts:1 timeout:1\n',
+        'nsswitch.conf':'passwd: files\ngroup: files\nshadow: files\nhosts: files dns\nnetworks: files\nprotocols: files\nservices: files\n',
         'unit.conf':f'''[Service]
 # Unit-owned egress/ingress only. Never modify the host's global firewall.
 IPAddressAllow=
@@ -74,6 +74,7 @@ BindReadOnlyPaths={POLICY_DIR}/hosts:/etc/hosts
 BindReadOnlyPaths={POLICY_DIR}/resolv.conf:/etc/resolv.conf
 BindReadOnlyPaths={POLICY_DIR}/nsswitch.conf:/etc/nsswitch.conf
 Environment=GODEBUG=netdns=go
+Environment=NB_FORCE_RELAY=true
 ProtectControlGroups=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_BPF CAP_SYS_MODULE CAP_SYS_PTRACE CAP_NET_RAW
