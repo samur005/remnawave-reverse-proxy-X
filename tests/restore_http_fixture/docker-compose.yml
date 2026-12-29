@@ -61,7 +61,7 @@ services:
       remnawave-db: {condition: service_healthy}
       remnawave-redis: {condition: service_healthy}
   remnawave-subscription-page:
-    image: remnawave/subscription-page:latest@sha256:2f301a634677f76e67f5c363aa2a1a64cbbfd73866b37ec2e6fea2e97dbff222
+    image: ghcr.io/samur005/subscription-page-x:latest@sha256:2f301a634677f76e67f5c363aa2a1a64cbbfd73866b37ec2e6fea2e97dbff222
     container_name: remnawave-subscription-page
     hostname: remnawave-subscription-page
     restart: always
