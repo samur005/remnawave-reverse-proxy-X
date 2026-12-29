@@ -1,0 +1,55 @@
+name: Fixed runtime activation assertion isolated diagnostic
+on:
+  push:
+    branches: ['candidate/v64-netbird-fixed-runtime']
+    paths: ['.github/workflows/diagnose-v64-netbird-runtime.yml']
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Actual systemd verification assertion diagnostics
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo env MODULE="$PWD/src/modules" python3 - <<'PY'
+          import os,pathlib,subprocess,sys,tempfile
+          sys.path.insert(0,os.environ['MODULE'])
+          import ops_netbird_fixed_runtime as rt
+          p=pathlib.Path(tempfile.mkdtemp(prefix='rwx-assertion.',dir='/run'))
+          unit='rwx-runtime-assertion.service'
+          unitpath=pathlib.Path('/run/systemd/system')/unit
+          dropdir=pathlib.Path('/etc/systemd/system')/(unit+'.d')
+          drop=dropdir/'99-rwx-fixed-origin.conf'
+          def run(*a,check=True):return subprocess.run(a,check=check,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+          try:
+              p.chmod(0o700)
+              target=p/'netbird'
+              target.write_bytes(pathlib.Path('/usr/bin/sleep').read_bytes());target.chmod(0o700)
+              unitpath.write_text('[Service]\nType=simple\nExecStart=/usr/bin/sleep infinity\n')
+              dropdir.mkdir()
+              drop.write_text('[Service]\nExecStart=\nExecStart='+str(target)+' infinity\nIPAddressAllow=8.8.4.4/32\nIPAddressDeny=any\nProtectControlGroups=yes\nNoNewPrivileges=yes\n')
+              run('systemctl','daemon-reload')
+              import hashlib
+              sha=hashlib.sha256(target.read_bytes()).hexdigest()
+              for i in range(3):
+                  run('systemctl','restart',unit)
+                  for phase in ('immediate','after-delay'):
+                      if phase=='after-delay':__import__('time').sleep(1)
+                      prefix=f'set -eu\nservice={unit}\nfixed={p}\ndrop={drop}\nsha={sha}\n'
+                      code=prefix+rt._verify_active()
+                      r=subprocess.run(['/bin/sh','-xs'],input=code,text=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+                      print('VERIFY_EXIT',i,phase,r.returncode)
+                      print(r.stderr)
+                      if r.returncode:
+                          print(run('systemctl','show',unit,'-p','MainPID','-p','DropInPaths','-p','IPAddressDeny','-p','IPAddressAllow','-p','ControlGroup').stdout)
+              print('DIAGNOSTIC_COMPLETE')
+          finally:
+              run('systemctl','stop',unit,check=False);drop.unlink(missing_ok=True)
+              if dropdir.exists():dropdir.rmdir()
+              unitpath.unlink(missing_ok=True);run('systemctl','daemon-reload',check=False)
+              import shutil;shutil.rmtree(p)
+          PY
