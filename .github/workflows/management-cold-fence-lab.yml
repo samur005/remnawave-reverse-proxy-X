@@ -1,0 +1,23 @@
+name: Actual RC8 backend cold-fleet writer exclusion lab
+on:
+  push:
+    branches: [candidate/management-reserve-cold-fence-lab]
+    paths: ['.github/workflows/management-cold-fence-lab.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify actual isolated cold writer exclusion and explicit recovery
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile experiments/management_reserve/cold_fence_lab.py
+          bash -n experiments/management_reserve/cold_fence_fixture.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash experiments/management_reserve/cold_fence_fixture.sh | tee "$RUNNER_TEMP/rwx-cold-fence.log"
+          grep -Fx COLD_FLEET_LAB_ONLY_NO_AUTOMATIC_FALLBACK_AUTHORITY "$RUNNER_TEMP/rwx-cold-fence.log"
