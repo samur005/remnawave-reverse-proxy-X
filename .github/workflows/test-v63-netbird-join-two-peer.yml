@@ -26,7 +26,7 @@ jobs:
           cd "$src"
           dir=$(mktemp -d /root/rwx-netbird-twopeer.XXXXXXXX)
           chmod 700 "$dir"
-          cleanup_all() { docker rm -f rwx-nb-peer rwx-nb-server rwx-nb-proxy >/dev/null 2>&1 || true; systemctl stop netbird >/dev/null 2>&1 || true; cd /opt/remnawave; cleanup; }
+          cleanup_all() { [ ! -f "$dir/qemu.pid" ] || kill "$(cat "$dir/qemu.pid")" 2>/dev/null || true; docker rm -f rwx-nb-server rwx-nb-proxy >/dev/null 2>&1 || true; systemctl stop netbird >/dev/null 2>&1 || true; cd /opt/remnawave; cleanup; }
           trap cleanup_all EXIT
           modprobe tun
           test -c /dev/net/tun
@@ -83,35 +83,65 @@ jobs:
           docker run --name rwx-nb-server -d -p 127.0.0.1:18081:80 -p "$gw:3478:3478/udp" -e NB_SETUP_PAT_ENABLED=true -v "$dir/config.yaml:/etc/netbird/config.yaml:ro" -v "$dir/data:/var/lib/netbird" netbirdio/netbird-server:0.86.1 --config /etc/netbird/config.yaml >/dev/null
           for i in $(seq 1 30); do curl --noproxy '*' -fsS --max-time 3 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null && break; sleep 2; done
           curl --noproxy '*' -fsS --max-time 5 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
-          docker build -t rwx-nb-qual-peer - <<'DOCKER'
-          FROM debian:12
-          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends systemd systemd-sysv openssh-server python3 curl ca-certificates iproute2 iptables kmod
-          STOPSIGNAL SIGRTMIN+3
-          CMD ["/sbin/init"]
-          DOCKER
-          # Private Docker cgroup + network namespaces on a disposable GH runner.
-          docker run -d --name rwx-nb-peer --privileged --cgroupns=private -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock --add-host "nb-qual.test:$gw" rwx-nb-qual-peer >/dev/null
-          for i in $(seq 1 30); do docker exec rwx-nb-peer systemctl is-active multi-user.target >/dev/null 2>&1 && break; sleep 2; done
-          docker exec rwx-nb-peer systemctl is-active --quiet multi-user.target
-          docker exec rwx-nb-peer test -c /dev/net/tun
-          docker cp "$dir/ca.crt" rwx-nb-peer:/usr/local/share/ca-certificates/rwx-qual-ca.crt
-          docker exec rwx-nb-peer update-ca-certificates >/dev/null
-          docker exec rwx-nb-peer curl --noproxy '*' -fsS --max-time 8 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null
+          # Real second Debian 12 systemd VM, independent kernel and firewall.
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils >/dev/null
+          cd "$dir"
+          image_url=https://cloud.debian.org/images/cloud/bookworm/latest
+          curl -fsS --retry 2 --max-time 180 "$image_url/debian-12-genericcloud-amd64.qcow2" -o debian-12-genericcloud-amd64.qcow2
+          curl -fsS --retry 2 --max-time 30 "$image_url/SHA512SUMS" -o SHA512SUMS
+          grep -E ' [* ]?debian-12-genericcloud-amd64\.qcow2$' SHA512SUMS | sha512sum -c -
+          qemu-img create -f qcow2 -F qcow2 -b "$dir/debian-12-genericcloud-amd64.qcow2" "$dir/guest.qcow2" 6G >/dev/null
           install -d -m 700 "$dir/rr/ssh" "$dir/rr/remote-exec" "$dir/state"
           key="$dir/rr/ssh/remnawave-bridge-0123456789abcdef01234567"
           ssh-keygen -q -N '' -t ed25519 -f "$key"
-          docker exec rwx-nb-peer install -d -m 700 /root/.ssh
-          docker cp "$key.pub" rwx-nb-peer:/root/.ssh/authorized_keys
-          docker exec rwx-nb-peer chmod 600 /root/.ssh/authorized_keys
-          docker exec rwx-nb-peer sh -c 'printf "PermitRootLogin prohibit-password\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n" > /etc/ssh/sshd_config.d/rwx-qual.conf; ssh-keygen -A; systemctl restart ssh; systemctl is-active --quiet ssh'
-          nodeip=$(docker inspect rwx-nb-peer --format '{{.NetworkSettings.Networks.bridge.IPAddress}}')
-          test -n "$nodeip"
-          hostkey=$(docker exec rwx-nb-peer cat /etc/ssh/ssh_host_ed25519_key.pub)
-          printf '%s %s\n' "$nodeip" "$hostkey" > "$dir/rr/ssh/known_hosts"
+          ssh-keygen -q -N '' -t ed25519 -f "$dir/guest_host_ed25519"
+          # Pin independently generated host identity, never use trust-on-first-use.
+          printf '[%s]:22022 %s\n' "$gw" "$(cat "$dir/guest_host_ed25519.pub")" > "$dir/rr/ssh/known_hosts"
           chmod 600 "$dir/rr/ssh/known_hosts"
-          printf 'host=%s\nuser=root\nport=22\nkey=%s\n' "$nodeip" "$key" > "$dir/rr/remote-exec/fixture.target"
+          cat > "$dir/user-data" <<EOF
+          #cloud-config
+          disable_root: false
+          ssh_pwauth: false
+          ssh_deletekeys: true
+          ssh_keys:
+            ed25519_private: |
+          $(sed 's/^/      /' "$dir/guest_host_ed25519")
+            ed25519_public: $(cat "$dir/guest_host_ed25519.pub")
+          users:
+            - name: root
+              ssh_authorized_keys:
+                - $(cat "$key.pub")
+              lock_passwd: true
+          write_files:
+            - path: /etc/ssh/sshd_config.d/rwx-qual.conf
+              permissions: '0644'
+              content: |
+                PermitRootLogin prohibit-password
+                PasswordAuthentication no
+                KbdInteractiveAuthentication no
+          runcmd:
+            - ["systemctl", "restart", "ssh"]
+          EOF
+          printf 'instance-id: rwx-nb-qual-001\nlocal-hostname: rwx-nb-peer\n' > "$dir/meta-data"
+          cloud-localds "$dir/seed.img" "$dir/user-data" "$dir/meta-data"
+          chmod 600 "$dir/seed.img" "$dir/user-data" "$dir/guest_host_ed25519"
+          accel=tcg; guestcpu=max
+          [ ! -r /dev/kvm ] || { accel=kvm; guestcpu=host; }
+          qemu-system-x86_64 -machine "q35,accel=$accel" -m 2048 -smp 2 -cpu "$guestcpu" -nographic -display none -monitor none -serial "file:$dir/guest.serial" -daemonize -pidfile "$dir/qemu.pid" -drive "file=$dir/guest.qcow2,if=virtio,format=qcow2" -drive "file=$dir/seed.img,if=virtio,format=raw,readonly=on" -netdev "user,id=net0,hostfwd=tcp:$gw:22022-:22,hostfwd=tcp:$gw:2222-:2222" -device virtio-net-pci,netdev=net0
+          nodeip="$gw"
+          printf 'host=%s\nuser=root\nport=22022\nkey=%s\n' "$nodeip" "$key" > "$dir/rr/remote-exec/fixture.target"
           chmod 600 "$dir/rr/remote-exec/fixture.target"
-          docker exec -d rwx-nb-peer python3 -m http.server 2222 --bind 0.0.0.0
+          ssh_vm() { ssh -p 22022 -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$dir/rr/ssh/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 "root@$nodeip" "$@"; }
+          for i in $(seq 1 120); do ssh_vm 'test "$(cat /proc/1/comm)" = systemd && test -e /var/lib/cloud/instance/boot-finished' >/dev/null 2>&1 && break; sleep 3; done
+          ssh_vm 'test "$(cat /proc/1/comm)" = systemd && test -e /var/lib/cloud/instance/boot-finished && systemctl is-active --quiet multi-user.target' || { echo 'Real Debian systemd VM did not boot or pinned SSH unavailable'; exit 1; }
+          echo 'ACTUAL_SECOND_DEBIAN_SYSTEMD_VM_BOOT_PINNED_SSH_PASS'
+          ssh_vm 'DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 curl ca-certificates iproute2 iptables kmod >/dev/null; modprobe tun; test -c /dev/net/tun'
+          ssh_vm 'install -m 644 /dev/null /usr/local/share/ca-certificates/rwx-qual-ca.crt; printf "10.0.2.2 nb-qual.test\n" >> /etc/hosts'
+          ssh_vm 'cat > /usr/local/share/ca-certificates/rwx-qual-ca.crt; update-ca-certificates >/dev/null' < "$dir/ca.crt"
+          ssh_vm "curl --noproxy '*' -fsS --max-time 8 https://nb-qual.test/oauth2/.well-known/openid-configuration >/dev/null"
+          ssh_vm 'systemd-run --unit=rwx-nb-test-http --collect /usr/bin/python3 -m http.server 2222 --bind 0.0.0.0 >/dev/null; systemctl is-active --quiet rwx-nb-test-http'
+          cd "$src"
           env PYTHONPATH="$src/src/modules" RWX_NB_FIX_DIR="$dir" RWX_NB_NODE_IP="$nodeip" python3 - <<'PY'
           import os,uuid,secrets,json,urllib.request,time
           from pathlib import Path
