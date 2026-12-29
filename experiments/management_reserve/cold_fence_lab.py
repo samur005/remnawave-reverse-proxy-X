@@ -33,8 +33,8 @@ ROLES={"remnawave-api":("api",2,"/opt/app/dist/app.js"),
        "remnawave-scheduler":("scheduler",1,"/opt/app/dist/scheduler.js")}
 HEX=re.compile(r"[0-9a-f]{48}")
 class Refused(Exception):pass
-def require(ok):
-    if not ok:raise Refused("cold-fleet lab refused")
+def require(ok,reason="cold-fleet lab refused"):
+    if not ok:raise Refused(reason)
 def run(args, timeout=30):
     # Don't print raw command/options or stderr which could include a secret.
     p=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=timeout)
@@ -72,17 +72,17 @@ class Fence:
     def inventory(self):
         app=self.app();require(app["State"]["Running"] and app["State"]["Pid"]>1)
         entries=self.pm2()
-        require(len(entries)==5)
+        require(len(entries)==5,"unexpected PM2 process count")
         observed=[]
         for name,(role,count,script) in ROLES.items():
             matching=[x for x in entries if x.get("name")==name]
-            require(len(matching)==count)
+            require(len(matching)==count,"unexpected PM2 role count")
             digest=docker("exec",APP,"sha256sum",script).split()[0]
             require(re.fullmatch(r"[0-9a-f]{64}",digest))
             for item in matching:
                 e=item["pm2_env"];pid=item["pid"]
                 actual_role=e.get("INSTANCE_TYPE") or e.get("env",{}).get("INSTANCE_TYPE")
-                require(actual_role==role and e["pm_exec_path"]==script and e["status"]=="online" and isinstance(pid,int) and pid>1)
+                require(actual_role==role and e["pm_exec_path"]==script and e["status"]=="online" and isinstance(pid,int) and pid>1,"unexpected PM2 role/path/status")
                 proc=docker("exec",APP,"cat",f"/proc/{pid}/stat")
                 start=proc.rsplit(") ",1)[1].split()[19];require(start.isdigit())
                 observed.append({"role":role,"pid":pid,"startTicks":start,"entrypointDigest":digest})
@@ -107,9 +107,11 @@ class Fence:
         # Both data systems must have actual connected runtime clients. A
         # different source is a hard refusal, not a process we may adopt.
         pcs=self.pg_clients();rcs=self.cache_clients()
-        require(pcs and rcs and set(pcs)=={APP_IP} and set(rcs)=={APP_IP})
+        require(pcs and rcs and set(pcs)=={APP_IP} and set(rcs)=={APP_IP},"runtime client source inventory incomplete or unexpected")
     def queue_snapshot(self):
-        result={}
+        meta=sorted(set(self.redis("--scan","--pattern","bull:*:meta").splitlines()))
+        require(meta,"actual runtime queue metadata absent from Redis DB 1")
+        result={"meta":meta}
         for suffix,command in [("active","LLEN"),("wait","LLEN"),("paused","LLEN"),("delayed","ZCARD"),("prioritized","ZCARD")]:
             keys=self.redis("--scan","--pattern",f"bull:*:{suffix}").splitlines()
             for key in sorted(set(keys)):
@@ -136,6 +138,7 @@ class Fence:
         require(not (self.root/"journal.json").exists())
         inv=self.inventory();self.check_live_clients()
         print("ACTUAL_FIVE_BACKEND_PROCESSES_AND_RUNTIME_CLIENT_INVENTORY_OK",flush=True)
+        print("ACTUAL_RUNTIME_QUEUE_DB1_META_COUNT",len(self.queue_snapshot()["meta"]),flush=True)
         return inv
     def stop_pm2(self,name):
         require(name in ROLES)
@@ -212,5 +215,5 @@ def main():
 if __name__=="__main__":
     try:main()
     except (Refused,OSError,ValueError,KeyError,subprocess.SubprocessError) as e:
-        print("Cold-fleet lab refused or uncertain; no management authority granted",file=sys.stderr)
+        print("Cold-fleet lab refused or uncertain; no management authority granted"+(": "+str(e) if isinstance(e,Refused) else ""),file=sys.stderr)
         sys.exit(1)
