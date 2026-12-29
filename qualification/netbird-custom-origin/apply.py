@@ -78,11 +78,11 @@ patch(p,'\t\tlog.Debugf("connecting to the Management service %s", c.config.Mana
             return wrapErr(fmt.Errorf("fixed origin mode requires force relay, disabled DNS/routes and remote jobs"))
         }
         log.Debugf("connecting to the Management service %s", c.config.ManagementURL.Host)''')
-patch(p,'\t\tc.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)','\t\tif err:=p.ValidateConfig(loginResp.GetNetbirdConfig(),true);err!=nil{return wrapErr(err)}\n\t\tc.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)')
+patch(p,'\t\tc.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)','\t\tsafeCfg,err:=p.SanitizeConfig(loginResp.GetNetbirdConfig(),true);if err!=nil{return wrapErr(err)}\n\t\tloginResp.NetbirdConfig=safeCfg\n\t\tc.clientMetrics.RecordLoginDuration(engineCtx, time.Since(loginStarted), true)')
 patch(p,'\t\t\trelayURLs = override','\t\t\tif err:=p.ValidateRelayURLs(override);err!=nil{return wrapErr(err)}\n\t\t\trelayURLs = override')
 p='client/internal/engine.go'
 patch(p,'import (','import (\n\t"github.com/netbirdio/netbird/shared/rwxorigin"')
-patch(p,'\t// Before the steps that can fail, so a bad TURN or flow entry does not keep a stale token.','\tpolicy, err:=rwxorigin.FromEnvironment()\n\tif err!=nil{return err}\n\tif err:=policy.ValidateConfig(wCfg,false);err!=nil{return err}\n\t// Before the steps that can fail, so a bad TURN or flow entry does not keep a stale token.')
+patch(p,'\t// Before the steps that can fail, so a bad TURN or flow entry does not keep a stale token.','\tpolicy, err:=rwxorigin.FromEnvironment()\n\tif err!=nil{return err}\n\tsafeCfg,err:=policy.SanitizeConfig(wCfg,false);if err!=nil{return err}\n\twCfg=safeCfg\n\t// Before the steps that can fail, so a bad TURN or flow entry does not keep a stale token.')
 patch(p,'\t\t\turls = override','\t\t\tpolicy,err:=rwxorigin.FromEnvironment();if err!=nil{return err}\n\t\t\tif err:=policy.ValidateRelayURLs(override);err!=nil{return err}\n\t\t\turls = override')
 files=subprocess.check_output(['git','-C',str(ROOT),'diff','--name-only'],text=True).splitlines()
 assert set(files)=={'client/grpc/dialer.go','client/grpc/dialer_generic.go','client/internal/connect.go','client/internal/engine.go','shared/relay/client/dialer/quic/quic.go','shared/relay/client/dialer/ws/ws.go'},files
