@@ -9,6 +9,8 @@ origin=https://mesh.example.net
 fixed=8.8.4.4
 mgmt=rwx-nb-mgmt; p1=rwx-nb-p1; p2=rwx-nb-p2
 cleanup() {
+  for unit in rwx-nb-p1.service rwx-nb-p2.service; do systemctl stop "$unit" >/dev/null 2>&1 || true; rm -f "/run/systemd/system/$unit"; done
+  systemctl daemon-reload >/dev/null 2>&1 || true
   for ns in "$p1" "$p2" "$mgmt"; do
     for pid in $(ip netns pids "$ns" 2>/dev/null || true); do kill "$pid" 2>/dev/null || true; done
     ip netns del "$ns" 2>/dev/null || true
@@ -161,13 +163,91 @@ SH
 chmod 700 "$fixture/peer-run.sh"
 peer() { ns="$1"; shift; ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" "$@"; }
 peer_cli() { ns="$1"; shift; timeout 70 ip netns exec "$ns" unshare --mount --propagation private "$fixture/peer-run.sh" "$fixture/$ns" "$client" "$fixture/ca.crt" "$@"; }
+# Independent TCP/UDP canaries on each peer loopback and manager-facing
+# private underlay. They stay running across every daemon restart.
+cat > "$fixture/canary.py" <<'PY'
+import socket,select,sys
+ip=sys.argv[1];path=sys.argv[2];ss=[]
+for mode in (socket.SOCK_STREAM,socket.SOCK_DGRAM):
+    s=socket.socket(socket.AF_INET,mode);s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1);s.bind((ip,18880))
+    if mode==socket.SOCK_STREAM:s.listen(10)
+    ss.append(s)
+with open(path,'a',buffering=1) as out:
+    while True:
+        for s in select.select(ss,[],[],1)[0]:
+            if s.type==socket.SOCK_STREAM:
+                c,_=s.accept();c.close()
+            else:s.recvfrom(65535)
+            print('packet',file=out)
+PY
+ip netns exec "$mgmt" python3 "$fixture/canary.py" 192.0.2.1 "$fixture/m1.events" &
+ip netns exec "$mgmt" python3 "$fixture/canary.py" 192.0.2.5 "$fixture/m2.events" &
+ip netns exec "$p1" python3 "$fixture/canary.py" 127.0.0.2 "$fixture/$p1/loop.events" &
+ip netns exec "$p2" python3 "$fixture/canary.py" 127.0.0.2 "$fixture/$p2/loop.events" &
+sleep 1
+# Show canaries are real and reachable from unrestricted namespace process.
+for pair in "$p1:192.0.2.1" "$p2:192.0.2.5"; do
+  ns="${pair%%:*}"; gw="${pair#*:}"
+  ip netns exec "$ns" python3 - "$gw" <<'PY'
+import socket,sys
+for ip in ('127.0.0.2',sys.argv[1]):
+    with socket.create_connection((ip,18880),timeout=2):pass
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:s.sendto(b'baseline',(ip,18880))
+PY
+done
+sleep 1
+for f in "$fixture/m1.events" "$fixture/m2.events" "$fixture/$p1/loop.events" "$fixture/$p2/loop.events"; do [ "$(wc -l < "$f")" -ge 2 ]; : > "$f"; done
+cat > "$fixture/guard.py" <<'PY'
+import socket,ssl,sys
+fixed='8.8.4.4'
+ca,gw,marker=sys.argv[1:]
+ctx=ssl.create_default_context(cafile=ca)
+with socket.create_connection((fixed,443),timeout=3) as raw:
+    with ctx.wrap_socket(raw,server_hostname='mesh.example.net'):pass
+for ip in ('127.0.0.2',gw):
+    try:s=socket.create_connection((ip,18880),timeout=1)
+    except OSError:pass
+    else:s.close();raise SystemExit('forbidden TCP reached canary')
+    with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+        try:s.sendto(b'forbidden',(ip,18880))
+        except OSError:pass
+with open(marker,'a') as f:f.write('GUARD_PASS\n')
+PY
 daemon_start() {
-  ns="$1"
-  peer "$ns" service run --config "$fixture/$ns/etc/config.json" >>"$fixture/$ns/daemon.stdout" 2>&1 &
+  ns="$1"; dir="$fixture/$ns"; gw=192.0.2.1; [ "$ns" != "$p2" ] || gw=192.0.2.5
+  unit="/run/systemd/system/$ns.service"
+  cat > "$unit" <<EOF
+[Unit]
+Description=Disposable RWX isolated NetBird fixed-origin peer
+[Service]
+Type=simple
+NetworkNamespacePath=/run/netns/$ns
+IPAddressAllow=$fixed/32
+IPAddressDeny=any
+BindPaths=$dir/etc:/etc/netbird $dir/state:/var/lib/netbird $dir/logs:/var/log/netbird
+BindReadOnlyPaths=/etc/netns/$ns/hosts:/etc/hosts /etc/netns/$ns/resolv.conf:/etc/resolv.conf
+Environment=HOME=$dir/home
+Environment=SSL_CERT_FILE=$fixture/ca.crt
+Environment=RWX_NB_FIXED_HOST=mesh.example.net
+Environment=RWX_NB_FIXED_IP=$fixed
+Environment=NB_FORCE_RELAY=true
+Environment=GODEBUG=netdns=go
+ProtectControlGroups=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=~CAP_SYS_ADMIN CAP_BPF CAP_SYS_MODULE CAP_SYS_PTRACE CAP_NET_RAW
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ExecStartPre=/usr/bin/python3 $fixture/guard.py $fixture/ca.crt $gw $dir/guard.marker
+ExecStart=$client --daemon-addr unix://$dir/run/netbird.sock --log-file $dir/logs/client.log service run --config $dir/etc/config.json
+EOF
+  systemctl daemon-reload
+  systemctl start --no-block "$ns.service"
   for _ in $(seq 1 45); do
-    [ -S "$fixture/$ns/run/netbird.sock" ] && return 0
+    [ -S "$dir/run/netbird.sock" ] && systemctl is-active --quiet "$ns.service" && grep -Fxq GUARD_PASS "$dir/guard.marker" && return 0
+    if systemctl is-failed --quiet "$ns.service";then break;fi
     sleep 1
   done
+  echo ACTUAL_CGROUP_DAEMON_START_FAILED "$ns"
+  systemctl show "$ns.service" -p Result -p ExecMainStatus -p ActiveState --no-pager
   return 1
 }
 # Canonical route hash mirrors the stable installer: only wt0-owned non-default
@@ -185,7 +265,9 @@ PY
 for ns in "$p1" "$p2"; do
   ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/before"
   daemon_start "$ns" || { echo ACTUAL_PEER_DAEMON_SOCKET_FAILED "$ns"; exit 1; }
-  echo ACTUAL_PEER_DAEMON_SOCKET_PASS "$ns"
+  sleep 1
+  for f in "$fixture/m1.events" "$fixture/m2.events" "$fixture/$p1/loop.events" "$fixture/$p2/loop.events"; do [ ! -s "$f" ]; done
+  echo ACTUAL_CGROUP_DAEMON_SOCKET_AND_EGRESS_GUARD_PASS "$ns"
 done
 flags=(--management-url "$origin" --disable-client-routes=true --disable-server-routes=true --disable-dns=true --disable-firewall=false --block-inbound=false --force-relay=true --allow-remote-jobs=false --disable-ipv6=true)
 join() {
@@ -287,6 +369,20 @@ assert {(r['id'],r['ip']) for r in a}=={(r['id'],r['ip']) for r in b} and len(b)
 print('ACTUAL_RECONNECT_NO_REREGISTRATION_PASS')
 PY
 for ns in "$p1" "$p2"; do ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/reconnect"; cmp "$fixture/$ns/before" "$fixture/$ns/reconnect"; done
+# Real systemd unit restart repeats actual canary and TLS preflight, keeps
+# fixed-mode config/identity intact, and restores application TCP.
+systemctl restart "$p1.service"
+wait_connected "$p1" || { diag; exit 1; }
+overlay_probe "$ip2" || { diag; exit 1; }
+[ "$(grep -Fxc GUARD_PASS "$fixture/$p1/guard.marker")" -ge 2 ]
+for f in "$fixture/m1.events" "$fixture/m2.events" "$fixture/$p1/loop.events" "$fixture/$p2/loop.events"; do [ ! -s "$f" ]; done
+ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers > "$fixture/peers-restarted.json"
+python3 - "$fixture/peers-before.json" "$fixture/peers-restarted.json" <<'PY'
+import json,sys
+a=json.load(open(sys.argv[1]));b=json.load(open(sys.argv[2]))
+assert {(r['id'],r['ip']) for r in a}=={(r['id'],r['ip']) for r in b} and len(b)==2
+PY
+echo ACTUAL_SYSTEMD_CGROUP_RESTART_RELAY_IDENTITY_PASS
 # Negative config from same trusted isolated server: foreign STUN endpoint
 # must be refused by actual custom client's control config path, no overlay.
 peer_cli "$p1" down >/dev/null 2>&1
@@ -323,4 +419,5 @@ sleep 5
 ip netns exec "$p1" python3 "$fixture/snapshot.py" > "$fixture/$p1/wrongtls"
 cmp "$fixture/$p1/before" "$fixture/$p1/wrongtls"
 echo ACTUAL_WRONG_TLS_IDENTITY_FAIL_CLOSED_PASS
-echo ACTUAL_CUSTOM_CLIENT_FULL_LIFECYCLE_PASS
+for f in "$fixture/m1.events" "$fixture/m2.events" "$fixture/$p1/loop.events" "$fixture/$p2/loop.events"; do [ ! -s "$f" ]; done
+echo ACTUAL_CUSTOM_CLIENT_CGROUP_FULL_LIFECYCLE_PASS
