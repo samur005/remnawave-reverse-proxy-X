@@ -135,7 +135,40 @@ p=Path(sys.argv[2]);name,action=sys.argv[3:5];d=p/name
 paths=rt.RuntimePaths(marker=str(d/"owned"/"install-v1"),fixed=str(d/"owned"/"fixed"),artifact=str(p/"artifacts"/"netbird"),socket=str(d/"run"/"netbird.sock"),service=name+".service",dropin="/etc/systemd/system/"+name+".service.d/99-rwx-fixed-origin.conf",network_namespace="/run/netns/"+name,ca_file=str(p/"ca.crt"))
 origin="https://mesh.example.net";pin="8.8.4.4";op="a"*32
 if action=="preflight": script=rt.preflight_script(origin,pin,op,paths,True)
-elif action=="activate": script=rt.activation_script(origin,pin,op,paths)
+elif action=="activate":
+    script=rt.activation_script(origin,pin,op,paths)
+    # Fixture-only diagnostics: preserve every real assertion, report bounded
+    # state before the existing rollback trap. Never print script or log text.
+    verify=rt._verify_active()
+    assert script.count(verify)==1
+    diag=r'''
+diagnose_activation() {
+  printf 'ACTIVATION_ASSERTION_FAIL %s\n' "$1"
+  systemctl show "$service" -p MainPID -p ExecMainStatus -p ExecMainCode -p Result -p ActiveState -p SubState -p ControlGroup 2>/dev/null || :
+  xpid=$(systemctl show "$service" -p MainPID --value 2>/dev/null || :)
+  case "$xpid" in ''|0|*[!0-9]*) printf 'ACTIVATION_PROCESS_PRESENT no\n' ;;
+  *) if [ -e "/proc/$xpid/exe" ]; then printf 'ACTIVATION_PROCESS_PRESENT yes\n'; else printf 'ACTIVATION_PROCESS_PRESENT no\n'; fi
+     if [ "$(readlink "/proc/$xpid/exe" 2>/dev/null || :)" = "$fixed/netbird" ]; then printf 'ACTIVATION_PROCESS_EXACT yes\n'; else printf 'ACTIVATION_PROCESS_EXACT no\n'; fi
+     ;;
+  esac
+  case "$socket" in unix://*) if [ -S "${socket#unix://}" ]; then printf 'ACTIVATION_SOCKET_PRESENT yes\n'; else printf 'ACTIVATION_SOCKET_PRESENT no\n'; fi;; esac
+}
+'''
+    stages=['ACTIVE','PID_QUERY','PID_VALUE','EXEC_PATH','EXEC_HASH','DROPIN','IPV4_DENY','IPV6_DENY','CGROUP_QUERY','CGROUP_MEMBERSHIP']
+    lines=verify.splitlines()
+    assert len(lines)==len(stages),(len(lines),len(stages))
+    checked=[]
+    for label,line in zip(stages,lines):
+        if line.startswith('case '):
+            line=line.replace('exit 5','diagnose_activation PID_VALUE; exit 5')
+        else:
+            line+=' || { diagnose_activation '+label+'; exit 5; }'
+        checked.append(line)
+    script=script.replace(verify,diag+'\n'.join(checked)+'\n')
+    # This activation step contains no setup key. Preserve the restart failure.
+    script=script.replace('systemctl restart "$service"\n','systemctl restart "$service" || { diagnose_activation RESTART; exit 5; }\n')
+    # Define diagnostic before restart, not after it.
+    script=script.replace(diag,'',1).replace('systemctl restart "$service" || { diagnose_activation RESTART; exit 5; }',diag+'systemctl restart "$service" || { diagnose_activation RESTART; exit 5; }',1)
 elif action=="join": script=rt.join_script(origin,pin,op,(d/"setup.key").read_text(),name,paths)
 elif action=="rollback": script=rt.rollback_script(origin,pin,op,paths)
 else:raise SystemExit(2)
