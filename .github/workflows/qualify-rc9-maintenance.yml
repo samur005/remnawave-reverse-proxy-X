@@ -1,0 +1,67 @@
+name: RC9 installer maintenance upgrade qualification
+on:
+  push:
+    branches: [release/v63-rc9-telegram-installer]
+    paths: ['.github/workflows/qualify-rc9-maintenance.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/release/v63-rc9-telegram-installer'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Validate exact release pins and actual isolated maintenance update
+        run: |
+          set -euo pipefail
+          test "$(git diff --name-only 1bc8863476993aedbbddc7ddd5cc80a943b6dc08 HEAD)" = '.github/workflows/qualify-rc9-maintenance.yml'
+          bash -n install_remnawave.sh src/modules/edition.sh
+          grep -Fx 'SCRIPT_VERSION="3.8.4-x.21"' install_remnawave.sh
+          grep -Fx 'RWX_BACKEND_SHA="c0919d90be6a9b5379d8eb64c957b6fc3d1314a211a0f870b9f57120030de567"' src/modules/edition.sh
+          grep -Fx 'RWX_MAINTENANCE_COMMIT="ddfbaef731bccf03760d9c13942accab27749de8"' src/modules/edition.sh
+          test ! -e /opt/remnawave-maintenance
+          test ! -e /var/lib/remnawave-maintenance
+          mkdir -p "$RUNNER_TEMP/fixture"
+          curl -fLsS --retry 2 'https://raw.githubusercontent.com/samur005/remnawave-reverse-proxy-X/5e7ea1672530ad8679094d5d7750bc05dd782441/src/modules/edition.sh' -o "$RUNNER_TEMP/fixture/old-edition.sh"
+          grep -Fx 'RWX_MAINTENANCE_COMMIT="651d03aff93541d789bfb4daca029f2bd94aaa05"' "$RUNNER_TEMP/fixture/old-edition.sh"
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$RUNNER_TEMP/fixture/old-edition.sh"
+          sudo python3 -B - <<'PY'
+          import sys, pathlib, hashlib
+          sys.path.insert(0,"/opt/remnawave-maintenance")
+          import ops_telegram_backup as t
+          assert "encryptionEnabled" not in t.DEFAULT
+          c=t.load()
+          c.update(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",chatId="12345678",recipient="age1"+"q"*58,verified=True,scheduleEnabled=False)
+          t.save(c)
+          p=t.STATE_DIR/"config.json"
+          assert p.stat().st_mode & 0o777 == 0o600
+          print("OLDER_SYNTHETIC_CONFIG_OK")
+          PY
+          sudo sha256sum /var/lib/remnawave-maintenance/telegram-backup/config.json > "$RUNNER_TEMP/fixture/legacy.sha"
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$GITHUB_WORKSPACE/src/modules/edition.sh"
+          sudo sha256sum -c "$RUNNER_TEMP/fixture/legacy.sha"
+          sudo python3 -B - <<'PY'
+          import sys, pathlib, tempfile
+          sys.path.insert(0,"/opt/remnawave-maintenance")
+          import ops_telegram_backup as t
+          c=t.load()
+          assert c["encryptionEnabled"] is True and c["plaintextAcknowledged"] is False
+          assert c["verified"] is True and c["scheduleEnabled"] is False and c["chatId"]=="12345678"
+          with tempfile.TemporaryDirectory() as d:
+              t.STATE_DIR=pathlib.Path(d)/"fresh"
+              f=t.load()
+              assert f["encryptionEnabled"] is False and f["scheduleEnabled"] is False and not f["token"]
+          print("LEGACY_ENCRYPTION_PRESERVED_FRESH_DEFAULT_OFF")
+          PY
+          sudo sha256sum -c "$RUNNER_TEMP/fixture/legacy.sha"
+          pid=$(sudo systemctl show remnawave-maintenance.service -p MainPID --value)
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$GITHUB_WORKSPACE/src/modules/edition.sh"
+          test "$pid" = "$(sudo systemctl show remnawave-maintenance.service -p MainPID --value)"
+          sudo curl --silent --fail --max-time 2 --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health
+          echo MAINTENANCE_RC8_TO_RC9_IDEMPOTENT_OK
+      - name: Synthetic backup mode tests
+        run: python3 -m unittest discover -s tests -p ops_telegram_backup_test.py
