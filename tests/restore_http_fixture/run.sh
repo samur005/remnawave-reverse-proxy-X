@@ -99,6 +99,15 @@ test "$(stat -c '%u:%a' /opt/remnawave/.env)" = 0:600
 cd /opt/remnawave
 docker compose config -q
 docker compose pull remnawave-db remnawave-redis remnawave-subscription-page remnawave-nginx
+if [[ "${RWX_VM_CASE:-}" = precommit || "${RWX_VM_CASE:-}" = postcommit ]]; then
+  test -f /root/.rwx-ci-virgin-vm
+  case "$(systemd-detect-virt --vm)" in kvm|qemu) ;; *) exit 1 ;; esac
+  # Synthetic guest dependencies are populated; hard deny external guest access
+  # prior to starting the five real services. Bridge networking survives.
+  iface=$(ip -j route show default | python3 -c 'import json,sys; r=json.load(sys.stdin); assert len(r)==1; print(r[0]["dev"])')
+  test "$iface" != lo; ip link set "$iface" down
+  test -z "$(ip route show default)"
+fi
 # Avoid accidental pulls of the local derived image.
 docker compose up --no-start --pull never remnawave-db remnawave-redis remnawave
 # Test through actual API with the same real socket mounted from systemd daemon.
