@@ -92,7 +92,30 @@ manager_health() {
   return 1
 }
 server_start "$fixture/manager.yaml"
-if ! manager_health; then echo 'ACTUAL_MANAGER_TLS_BOOT_FAILED'; exit 1; fi
+if ! manager_health; then
+  echo ACTUAL_MANAGER_TLS_BOOT_FAILED
+  if kill -0 "$server_pid" 2>/dev/null; then echo MANAGER_PROCESS_RUNNING; else
+    wait "$server_pid" || printf 'MANAGER_PROCESS_EXIT %s\n' "$?"
+  fi
+  ip netns exec "$mgmt" ss -H -lnt | awk '{print "MANAGER_LISTENER",$4}'
+  ip netns exec "$mgmt" getent hosts mesh.example.net || true
+  ip netns exec "$mgmt" curl --noproxy '*' --cacert "$fixture/ca.crt" --resolve "mesh.example.net:443:$fixed" -sS -o /dev/null --max-time 5 -w 'MANAGER_EXPLICIT_TLS_HTTP_STATUS %{http_code}\n' "$origin/oauth2/.well-known/openid-configuration" || true
+  python3 - "$fixture" <<'PY'
+import re,sys
+from pathlib import Path
+p=Path(sys.argv[1]); config=(p/'manager.yaml').read_text()
+secrets=re.findall(r'^\s*(?:authSecret|sessionCookieEncryptionKey|encryptionKey):\s*"([^"]+)"',config,re.M)
+lines=(p/'manager.log').read_text(errors='replace').splitlines()
+for line in lines[-80:]:
+    lower=line.lower()
+    if not any(t in lower for t in ('error','fatal','panic','failed','permission','certificate','listen','bind','invalid','issuer','sqlite','no such','not found','tls')):continue
+    for secret in secrets:line=line.replace(secret,'[REDACTED]')
+    line=re.sub(r'(?i)(token|password|secret|authorization|setup.?key)\s*[:=]\s*[^\s,;]+',r'\1=[REDACTED]',line)
+    line=re.sub(r'[A-Za-z0-9+/_=-]{28,}','[REDACTED-LONG]',line)
+    print('MANAGER_START_DIAGNOSTIC',line[:350])
+PY
+  exit 1
+fi
 echo ACTUAL_PINNED_STOCK_COMBINED_MANAGER_TLS_BOOT_PASS
 for peer in "$p1" "$p2"; do
   mkdir -p "$fixture/$peer"/{etc,state,logs,home,run}
