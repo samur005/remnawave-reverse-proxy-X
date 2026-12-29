@@ -1,0 +1,29 @@
+name: Source-only restore reviewer proposal (never enroll or delete)
+on:
+  push:
+    branches: [qualification/restore-rc8-enrollment]
+    paths: ['.github/workflows/qualification-restore-rc8-enrollment.yml', 'src/modules/ops_restore_qualification_candidate.py', 'tests/ops_restore_qualification_candidate_test.py', 'docs/RESTORE-QUALIFICATION-RC8-PROPOSAL.md']
+permissions:
+  contents: read
+jobs:
+  proposal:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/qualification/restore-rc8-enrollment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          base=5e7ea1672530ad8679094d5d7750bc05dd782441
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only "$base" HEAD | grep -vE '^(src/modules/ops_restore_qualification_candidate\.py|tests/ops_restore_qualification_candidate_test\.py|docs/RESTORE-QUALIFICATION-RC8-PROPOSAL\.md|\.github/workflows/qualification-restore-rc8-enrollment\.yml)$' && exit 1 || true
+          grep -Fx 'LIVE_RELEASE_VERIFIED=False' src/modules/ops_restore_entry.py
+          grep -Fx 'MIGRATION_RELEASE_VERIFIED=False' src/modules/ops_restore_cache_migration_plan.py
+          grep -Fx 'ENROLLMENT_RELEASE_ENABLED = False' src/modules/ops_restore_qualification_candidate.py
+          grep -Fx 'REVIEWER_PUBLIC_KEY_DER_SHA256 = None' src/modules/ops_restore_qualification_candidate.py
+          if grep -n 'ops_restore_qualification_candidate' src/modules/ops-install.sh src/modules/ops_daemon.py src/modules/ops_restore_entry.py; then exit 1; fi
+          python3 -B -m unittest discover -s tests -p 'ops_restore_qualification_candidate_test.py' -v
+          echo INERT_REVIEWER_PROPOSAL_SYNTHETIC_CRYPTO_CONTRACTS_OK
