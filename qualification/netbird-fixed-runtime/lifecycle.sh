@@ -152,6 +152,12 @@ diagnose_activation() {
      ;;
   esac
   case "$socket" in unix://*) if [ -S "${socket#unix://}" ]; then printf 'ACTIVATION_SOCKET_PRESENT yes\n'; else printf 'ACTIVATION_SOCKET_PRESENT no\n'; fi;; esac
+  sleep 1
+  printf 'ACTIVATION_DELAYED_STATE\n'
+  systemctl show "$service" -p MainPID -p ExecMainStatus -p ExecMainCode -p Result -p ActiveState -p SubState 2>/dev/null || :
+  xpid=$(systemctl show "$service" -p MainPID --value 2>/dev/null || :)
+  if [ "$(readlink "/proc/$xpid/exe" 2>/dev/null || :)" = "$fixed/netbird" ]; then printf 'ACTIVATION_DELAYED_PROCESS_EXACT yes\n'; else printf 'ACTIVATION_DELAYED_PROCESS_EXACT no\n'; fi
+  case "$socket" in unix://*) if [ -S "${socket#unix://}" ]; then printf 'ACTIVATION_DELAYED_SOCKET_PRESENT yes\n'; else printf 'ACTIVATION_DELAYED_SOCKET_PRESENT no\n'; fi;; esac
 }
 '''
     stages=['ACTIVE','PID_QUERY','PID_VALUE','EXEC_PATH','EXEC_HASH','DROPIN','IPV4_DENY','IPV6_DENY','CGROUP_QUERY','CGROUP_MEMBERSHIP']
