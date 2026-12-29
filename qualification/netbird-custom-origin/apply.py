@@ -33,6 +33,7 @@ f.write_text(s[:idx]+'''func dialContext(ctx context.Context, addr string) (net.
 ''')
 p='client/grpc/dialer.go'
 patch(p,'\t"crypto/tls"\n','')
+patch(p,'\tlog "github.com/sirupsen/logrus"\n','')
 patch(p,'\t"google.golang.org/grpc/credentials/insecure"\n','')
 patch(p,'\t"github.com/netbirdio/netbird/util/embeddedroots"','\t"github.com/netbirdio/netbird/util/embeddedroots"\n\t"github.com/netbirdio/netbird/shared/rwxorigin"')
 start='\ttransportOption := grpc.WithTransportCredentials(insecure.NewCredentials())'
