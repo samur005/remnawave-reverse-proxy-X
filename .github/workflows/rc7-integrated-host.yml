@@ -18,13 +18,15 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 3
       - name: Full candidate host suite and installer manifest
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = 33def37419d8ec02bd4c3f1ebe27e3528cab0485
+          git merge-base --is-ancestor 33def37419d8ec02bd4c3f1ebe27e3528cab0485 HEAD
+          test "$(git diff --name-only 33def37419d8ec02bd4c3f1ebe27e3528cab0485 HEAD)" = '.github/workflows/rc7-integrated-host.yml'
           bash -n install_remnawave.sh src/modules/edition.sh
-          echo "Exact integrated source parent: $(git rev-parse HEAD^)"
+          echo "Exact integrated source: 33def37419d8ec02bd4c3f1ebe27e3528cab0485"
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p 'ops_*test.py'
           sed -n "/^    cat > .*<<'RWX_MANIFEST'$/,/^RWX_MANIFEST$/p" src/modules/edition.sh | sed '1d;$d' > "$RUNNER_TEMP/rwx-cert-manifest.sha256"
           test "$(wc -l < "$RUNNER_TEMP/rwx-cert-manifest.sha256")" = 33
