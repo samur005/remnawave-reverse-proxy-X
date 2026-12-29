@@ -229,6 +229,11 @@ for i in 1 2; do
 done
 if ip netns exec rwx-node1-real timeout 3 bash -c 'exec 3<>/dev/tcp/10.219.3.1/35001' 2>/dev/null; then exit 1; fi
 echo RFC1918_BROKER_FIREWALL_REJECTS_OTHER_SOURCE
+# A public-looking lab-only origin is bound to panel loopback and reachable
+# solely through explicit node routes, with no default/external route. This
+# preserves Xray freedom finalrule private-address protections.
+ip -n rwx-panel-real address add 11.50.0.1/32 dev lo
+for i in 1 2; do ip -n "rwx-node$i-real" route add 11.50.0.1/32 via "10.219.$i.1"; done
 # Actual representative data-plane VLESS connection, using the same UUID as
 # the fixture subscriber. Standalone Xray processes are distinct from the
 # fixed management port and we don't claim panel-issued subscription rendering.
@@ -248,13 +253,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
   data=self.client_address[0].encode()
   self.send_response(200);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
  def log_message(self,*a):pass
-http.server.ThreadingHTTPServer(('0.0.0.0',18080),Handler).serve_forever()
+http.server.ThreadingHTTPServer(('11.50.0.1',18080),Handler).serve_forever()
 PY
 ip netns exec rwx-panel-real python3 "$root/data-origin.py" &
 data_probe(){
   for i in 1 2; do
     local result
-    result=$(ip netns exec rwx-backend-real curl --noproxy "" --max-time 10 -fsS --socks5-hostname "127.0.0.1:1090$i" "http://10.219.$i.1:18080/")
+    result=$(ip netns exec rwx-backend-real curl --noproxy "" --max-time 10 -fsS --socks5-hostname "127.0.0.1:1090$i" "http://11.50.0.1:18080/")
     if [ "$result" != "10.219.$i.2" ]; then echo "Unexpected fixture source node$i: $result" >&2; return 1; fi
   done
   echo ACTUAL_VLESS_FIXTURE_DATA_BOTH_NODES_UNCHANGED
@@ -266,7 +271,7 @@ for i in 1 2; do
   done
   ip netns exec "rwx-node$i-real" ss -H -ltn | grep -F ":14443"
   ip netns exec rwx-backend-real ss -H -ltn | grep -F ":1090$i"
-  test "$(ip netns exec "rwx-node$i-real" curl --noproxy "*" --max-time 5 -fsS "http://10.219.$i.1:18080/")" = "10.219.$i.2"
+  test "$(ip netns exec "rwx-node$i-real" curl --noproxy "*" --max-time 5 -fsS "http://11.50.0.1:18080/")" = "10.219.$i.2"
   ip netns exec rwx-backend-real timeout 4 bash -c "exec 3<>/dev/tcp/10.219.$i.2/14443"
 done
 data_probe
