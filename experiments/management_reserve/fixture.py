@@ -99,7 +99,9 @@ def health(n,expected=None,direct=False,token="fixture-health"):
                          "\r\nAuthorization: Bearer "+token+"\r\nConnection: close\r\n\r\n").encode())
             data=b""
             while b"\r\n\r\n" not in data:
-                data+=tls.recv(4096)
+                chunk=tls.recv(4096)
+                if not chunk:raise EOFError()
+                data+=chunk
                 if len(data)>8192: raise ValueError("response invalid")
             headers,body=data.split(b"\r\n\r\n",1)
             assert headers.startswith(b"HTTP/1.1 200")
