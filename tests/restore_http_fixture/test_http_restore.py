@@ -68,6 +68,15 @@ def job(action,payload=None,confirm=False):
    if action=='backup.create':
     # Root diagnostic only on disposable fixture; refuse to treat an alternate
     # success as an HTTP pass. These messages are fixed source error literals.
+    for filename in backup.CONFIG_REQUIRED + backup.CONFIG_OPTIONAL:
+     p=ROOT/filename
+     if p.exists() or p.is_symlink():
+      s=p.lstat()
+      print('FIXTURE_CONFIG_MODE',filename,oct(s.st_mode),s.st_uid,s.st_size,flush=True)
+      try:
+       import tempfile
+       with tempfile.TemporaryDirectory(prefix='rwx-ci-config-') as d:backup._copy_config(p,pathlib.Path(d)/filename)
+      except Exception as ex: print('FIXTURE_CONFIG_COPY_REFUSED',filename,type(ex).__name__,flush=True)
     try: backup._create_backup()
     except Exception as exc:
      reason=str(exc)
