@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -14,14 +16,20 @@ NODE='7e234a94-c8f5-4e16-b25b-698d4ffe8b66'
 KEY='one-time-fixture-123456'
 OTHER='another-fixture-secret-56789'
 CLOUD=n.CLOUD
+FIXED_ORIGIN='https://mesh.example.net'
+FIXED_IP='8.8.8.8'
 
 def state(installed=False,connected=False,owned=False,route='a'*64,ip=None):
     return {'architecture':'amd64','installed':installed,'version':n.VERSION if installed else None,'managementConnected':connected,'signalConnected':connected,'managementUrl':CLOUD if connected else None,'overlayAddress':ip,'routeHash':route,'dnsHash':'b'*64,'owned':owned,'stale':installed,'conflictingClient':False,'tun':True,'requirements':True}
 
 class Remote:
-    def __init__(self,name):self.name=name;self.commands=[];self.state=state();self.fail_join=False;self.changed_route=False
+    def __init__(self,name):self.name=name;self.commands=[];self.state=state();self.fail_join=False;self.changed_route=False;self.origin_fail=False;self.origin_checks=0
     def run(self,s,timeout=30):
         if s==n._INSPECT:return json.dumps(self.state)
+        if 'RWX_NB_FIXED_PIN' in s:
+            self.origin_checks+=1
+            if self.origin_fail:raise n.b.BridgeError('fixture DNS mismatch')
+            return 'FIXED_ORIGIN_TARGET_PIN_OK'
         self.commands.append(s)
         if 'dpkg --force-confold --install' in s:
             arch=self.state['architecture']
@@ -52,7 +60,9 @@ class Tests(unittest.TestCase):
         p=patch.object(obj,name,value) if not kwargs else patch.object(obj,name,**kwargs)
         v=p.start();self.addCleanup(p.stop);return v
     def plan(self,join=False,nodes=None,panel=True):
-        return n._plan(None,n.parse_plan({'includePanel':panel,'nodeUuids':nodes or [],'join':join,'managementUrl':CLOUD}))
+        payload={'includePanel':panel,'nodeUuids':nodes or [],'join':join,'managementUrl':FIXED_ORIGIN if join else CLOUD}
+        if join:payload['fixedOriginIp']=FIXED_IP
+        return n._plan(None,n.parse_plan(payload))
     def test_strict_payloads_no_unenrolled_or_arbitrary_commands(self):
         for extra in ({'url':'http://evil'},{'nodeUuids':[NODE,NODE]},{'nodeUuids':['../../etc/passwd']},{'join':'yes'},{'includePanel':False,'nodeUuids':[]}):
             spec={'includePanel':True,'nodeUuids':[],'join':False,'managementUrl':CLOUD}|extra
@@ -101,20 +111,52 @@ class Tests(unittest.TestCase):
             with self.assertRaises(n.b.BridgeError):n._apply(None,p['planId'],{})
             self.assertEqual(self.panel.commands,[]);self.assertEqual(self.node.commands,[])
             self.assertTrue(self.plan()['applyEnabled'])
-    def test_join_overlay_and_old_path_checked_secrets_not_persisted(self):
-        p=self.plan(join=True,nodes=[NODE]);r=n._apply(None,p['planId'],{'panel':KEY,NODE:OTHER})
-        self.assertEqual(r['state'],'completed');self.assertEqual([x['state'] for x in r['results']],['connected','connected'])
+    def test_fixed_plan_echo_and_no_legacy_join_even_with_both_gates_mocked(self):
+        p=self.plan(join=True,nodes=[NODE])
+        self.assertTrue(p['join']);self.assertEqual(p['managementUrl'],FIXED_ORIGIN);self.assertEqual(p['fixedOriginIp'],FIXED_IP)
+        self.assertFalse(p['applyEnabled']);self.assertTrue(all(x['needsKey'] for x in p['targets']))
+        with patch.object(n,'JOIN_RELEASE_VERIFIED',True),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True):
+            self.assertFalse(n._view(n._load(p['planId']))['applyEnabled'])
+            payload={'planId':p['planId'],'setupKeys':{'panel':KEY,NODE:OTHER}}
+            with patch.object(n.b,'Panel',return_value=None),patch.object(n,'_lock',return_value=contextlib.nullcontext()),self.assertRaises(n.b.BridgeError):n.dispatch('netbird.setup.apply',payload)
+            self.assertNotIn('setupKeys',payload)
         journal=(n.STATE_DIR/(p['planId']+'.json')).read_text();self.assertNotIn(KEY,journal);self.assertNotIn(OTHER,journal)
-        self.assertEqual(r['results'][1]['paths']['overlay']['tcp'],'reachable');self.assertTrue(r['results'][1]['publicPathPreserved'])
-    def test_overlay_blocked_not_claimed_working(self):
-        self.probe.side_effect=lambda address,port:{'tcp':'unreachable' if address.startswith('100.') else 'reachable','tls':'skipped'}
-        p=self.plan(join=True,nodes=[NODE]);r=n._apply(None,p['planId'],{'panel':KEY,NODE:OTHER})
-        self.assertEqual(r['results'][1]['state'],'connected_overlay_blocked');self.assertTrue(self.node.state['managementConnected'])
-    def test_route_regression_down_own_new_peer_and_stop_other_operations(self):
-        self.panel.changed_route=True
-        p=self.plan(join=True,nodes=[NODE]);r=n._apply(None,p['planId'],{'panel':KEY,NODE:OTHER})
-        self.assertEqual(r['state'],'partial');self.assertEqual(r['results'][0]['state'],'failed_disconnected');self.assertTrue(r['results'][0]['routeDnsPreserved']);self.assertEqual(self.node.commands,[])
-        self.assertIn('netbird down',self.panel.commands[-1]);self.assertNotIn(KEY,json.dumps(r))
+        self.assertEqual(self.panel.commands,[]);self.assertEqual(self.node.commands,[])
+        self.assertEqual(n._load(p['planId'])['state'],'planned')
+    def test_fixed_origin_contract_and_rejected_mixed_dns(self):
+        base={'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':FIXED_ORIGIN,'fixedOriginIp':FIXED_IP}
+        self.assertEqual(n.parse_plan(base)['fixedOriginIp'],FIXED_IP)
+        install={'includePanel':True,'nodeUuids':[],'join':False,'managementUrl':CLOUD}
+        self.assertNotIn('fixedOriginIp',n.parse_plan(install));self.assertNotIn('fixedOriginIp',self.plan())
+        for extra in ({'fixedOriginIp':'127.0.0.1'},{'fixedOriginIp':'169.254.169.254'},{'fixedOriginIp':'10.0.0.1'},{'fixedOriginIp':'192.0.2.1'},{'fixedOriginIp':'100.64.0.2'},{'fixedOriginIp':'224.0.0.1'},{'fixedOriginIp':'8.8.8.8/32'},{'fixedOriginIp':'8.8.4.4'},{'managementUrl':CLOUD},{'managementUrl':'https://mesh.example.net/'},{'managementUrl':'https://mesh.example.net:443'},{'managementUrl':'https://MESH.example.net'},{'managementUrl':'https://foo.internal'},{'managementUrl':'https://a@mesh.example.net'},{'managementUrl':'https://mesh.example.net?x=1'},{'managementUrl':'https://mesh.example.net/path'}):
+            with self.subTest(extra=extra),self.assertRaises((ValueError,n.b.BridgeError)):n.parse_plan(base|extra)
+        with self.assertRaises(ValueError):n.parse_plan({k:v for k,v in base.items() if k!='fixedOriginIp'})
+        with self.assertRaises(ValueError):n.parse_plan(install|{'fixedOriginIp':FIXED_IP})
+        for ip in ('10.0.0.1','169.254.169.254','8.8.4.4','2606:4700:4700::1111'):
+            rows=[(2,1,6,'',(FIXED_IP,443)),(2,1,6,'',(ip,443))]
+            with patch.object(n.socket,'getaddrinfo',return_value=rows),self.assertRaises((ValueError,n.b.BridgeError)):n.parse_plan(base)
+        script=n._fixed_target_origin_script(FIXED_ORIGIN,FIXED_IP)
+        self.assertEqual(subprocess.run(['/bin/sh','-n'],input=script,text=True).returncode,0)
+        body=script.split("<<'RWX_NB_FIXED_PIN'\n",1)[1].rsplit('\nRWX_NB_FIXED_PIN',1)[0]
+        for rows,allowed in [([(2,1,6,'',(FIXED_IP,443))],True), ([(2,1,6,'',(FIXED_IP,443)),(2,1,6,'',('127.0.0.1',443))],False), ([(2,1,6,'',('8.8.4.4',443))],False),([],False)]:
+            with patch.object(n.socket,'getaddrinfo',return_value=rows),patch.object(sys,'argv',['-',FIXED_ORIGIN[8:],FIXED_IP]),contextlib.redirect_stdout(io.StringIO()) as output:
+                if allowed:
+                    exec(body,{});self.assertEqual(output.getvalue(),'FIXED_ORIGIN_TARGET_PIN_OK\n')
+                else:
+                    with self.assertRaises(SystemExit):exec(body,{})
+                    self.assertEqual(output.getvalue(),'')
+    def test_fixed_target_mismatch_before_plan_mutation(self):
+        self.node.origin_fail=True
+        before=(self.panel.state.copy(),self.node.state.copy())
+        with self.assertRaises(n.b.BridgeError):self.plan(join=True,nodes=[NODE])
+        self.assertEqual(self.panel.commands,[]);self.assertEqual(self.node.commands,[])
+        self.assertEqual((self.panel.state,self.node.state),before)
+        self.assertEqual(list(n.STATE_DIR.glob('*.json')),[])
+        self.assertGreaterEqual(self.node.origin_checks,1)
+    def test_fixed_catalog_reports_both_gates_hard_closed(self):
+        with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'JOIN_RELEASE_VERIFIED',True),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True):
+            c=n._catalog(None)
+            self.assertFalse(c['joinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
     def test_plan_state_changed_and_stale_fail_before_writes(self):
         p=self.plan();self.panel.state=state(True,False,True)
         with self.assertRaises(n.b.BridgeError):n._apply(None,p['planId'],{})
@@ -123,8 +165,9 @@ class Tests(unittest.TestCase):
         with self.assertRaises(n.b.BridgeError):n._apply(None,q['planId'],{})
     def test_no_reenrollment_of_existing_peers(self):
         self.panel.state=state(True,True,False,ip='100.64.9.9')
-        p=self.plan(join=True);self.assertFalse(p['targets'][0]['needsKey']);r=n._apply(None,p['planId'],{})
-        self.assertEqual(r['results'][0]['state'],'connected');self.assertEqual(self.panel.commands,[])
+        before=self.panel.state.copy()
+        with self.assertRaises(n.b.BridgeError):self.plan(join=True)
+        self.assertEqual(self.panel.state,before);self.assertEqual(self.panel.commands,[])
     def test_interrupted_recovery_observes_not_mutates(self):
         p=self.plan();rec=n._load(p['planId']);rec['state']='applying';n._save(rec)
         with self.assertRaises(n.b.BridgeError):self.plan()
