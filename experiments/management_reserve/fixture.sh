@@ -100,15 +100,22 @@ done
 sleep 1
 ssh_lab(){
   local n="$1"; shift
-  ip netns exec "rwx-node$n-lab" ssh -F /dev/null -p 22022 -i "$root/ssh$n" \
+  local prefix=()
+  if [ "${SSH_LAB_TIMEOUT:-}" = 1 ]; then prefix=(timeout 8); fi
+  "${prefix[@]}" ip netns exec "rwx-node$n-lab" ssh -F /dev/null -p 22022 -i "$root/ssh$n" \
     -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$root/known_hosts" \
     -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=3 \
     -o ServerAliveInterval=2 -o ServerAliveCountMax=2 "$@" "rwxlab$n@10.219.$n.1"
 }
+expect_ssh_refused(){
+  local code=0
+  SSH_LAB_TIMEOUT=1 ssh_lab "$@" || code=$?
+  test "$code" = 255
+}
 # Before either normal listener exists, remote port for another node is denied.
-if ssh_lab 1 -N -o RequestTTY=no -R 127.0.0.1:41002:127.0.0.1:2222; then exit 1; fi
-if ssh_lab 1 -N -o RequestTTY=no -R 0.0.0.0:41001:127.0.0.1:2222; then exit 1; fi
-if ssh_lab 1 -o RequestTTY=no; then exit 1; fi
+expect_ssh_refused 1 -N -o RequestTTY=no -R 127.0.0.1:41002:127.0.0.1:2222
+expect_ssh_refused 1 -N -o RequestTTY=no -R 0.0.0.0:41001:127.0.0.1:2222
+expect_ssh_refused 1 -o RequestTTY=no
 for i in 1 2; do
   ip netns exec "rwx-node$i-lab" python3 "$src/fixture.py" direct "$root" "$i"
   ssh_lab "$i" -N -o RequestTTY=no -R "127.0.0.1:4100$i:127.0.0.1:2222" > "$root/ssh$i.log" 2>&1 &
@@ -126,7 +133,7 @@ ip netns exec rwx-panel-lab python3 "$src/fixture.py" initial "$root"
 cp "$root/known_hosts" "$root/known_hosts.good"
 ssh-keygen -q -t ed25519 -N '' -f "$root/wrong-host"
 printf '[10.219.1.1]:22022 %s\n' "$(cut -d ' ' -f 1-2 "$root/wrong-host.pub")" > "$root/known_hosts"
-if ssh_lab 1 -N -o RequestTTY=no -R 127.0.0.1:41001:127.0.0.1:2222; then exit 1; fi
+expect_ssh_refused 1 -N -o RequestTTY=no -R 127.0.0.1:41001:127.0.0.1:2222
 mv "$root/known_hosts.good" "$root/known_hosts"
 echo SSH_WRONG_HOST_KEY_AND_UNAUTHORIZED_LISTEN_REFUSED
 # Drop only node1 SSH, without modifying node1 direct TLS service.
