@@ -127,7 +127,13 @@ def renewal_parameters(path,root,credential_roots,webroot_roots):
             require(v in OWNED_HOOKS,"У сертификата нестандартный hook: веб-операция отключена.");hooks.append(line)
         elif k in ('no_directory_hooks','run_deploy_hooks'):
             require(v.lower() in ('true','false'),"Некорректная настройка hook.");hooks.append(line)
-        require(k not in {'manual_auth_hook','manual_cleanup_hook','config_dir','work_dir','logs_dir','eab_hmac_key','eab_kid','http01_port','http01_address','tls_sni_01_port'},"У сертификата нестандартный параметр ACME.")
+        # Certbot persists explicitly passed --http-01-port 80 in renewalparams.
+        # Accept only the exact well-known port the wizard itself emits; all custom
+        # bind addresses, ports and ACME execution parameters remain fail-closed.
+        if k=='http01_port':
+            require(v=='80',"Поддерживается только стандартный порт HTTP-01 TCP/80.")
+        else:
+            require(k not in {'manual_auth_hook','manual_cleanup_hook','config_dir','work_dir','logs_dir','eab_hmac_key','eab_kid','http01_address','tls_sni_01_port'},"У сертификата нестандартный параметр ACME.")
     expected={'archive_dir':str(root/'archive'/path.stem),**{item:str(root/'live'/path.stem/(item+'.pem')) for item in PEMS}}
     require(all(values.get(k)==v for k,v in expected.items()),"Renewal-конфиг указывает на другой или нестандартный lineage.")
     require(values.get('server',PROD)==PROD,"Поддерживается только штатный Let's Encrypt production.")
