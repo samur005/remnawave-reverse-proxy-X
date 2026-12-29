@@ -493,7 +493,9 @@ def _check_path(row,overlay):
 
 
 def _can_apply(spec):
-    # Fixed-origin custom runtime/rollback is not qualified. Never run the\n    # older stock JOIN path, even if one gate is accidentally toggled.\n    return INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED) and not spec['join']
+    # Fixed-origin custom runtime/rollback is not qualified. Never run the
+    # older stock JOIN path, even if one gate is accidentally toggled.
+    return INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED) and not spec['join']
 
 def _apply(panel,ident,keys):
     record=_load(ident)
