@@ -1,0 +1,49 @@
+name: NetBird custom pinned systemd cgroup real isolated lifecycle
+on:
+  push:
+    branches: [candidate/v63-netbird-custom-origin-cgroup-lifecycle]
+    paths: ['.github/workflows/test-v63-netbird-custom-cgroup-lifecycle.yml']
+permissions:
+  contents: read
+jobs:
+  lifecycle:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v63-netbird-custom-origin-cgroup-lifecycle'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git diff --name-only 231112fd5c6beda772ddd253e1d93e9a1b80d084 HEAD)" = ".github/workflows/test-v63-netbird-custom-cgroup-lifecycle.yml"
+          root="$RUNNER_TEMP/netbird-rwx-lifecycle"
+          mkdir "$root"
+          git -C "$root" init -q
+          git -C "$root" fetch --depth=1 https://github.com/netbirdio/netbird.git dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          python3 qualification/netbird-custom-origin/apply.py "$root"
+          bash -n qualification/netbird-custom-origin/lifecycle.sh
+          harness="$PWD/qualification/netbird-custom-origin/lifecycle.sh"
+          cd "$root"
+          go version
+          gofmt -w shared/rwxorigin client/grpc/dialer.go client/grpc/dialer_generic.go client/grpc/rwx_origin_lab_test.go shared/relay/client/dialer/ws/ws.go shared/relay/client/dialer/ws/rwx_origin_lab_test.go shared/relay/client/dialer/quic/quic.go client/internal/connect.go client/internal/engine.go
+          # Build actual release-shaped client and exact stock combined server.
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1-rwx-lab" -o "$RUNNER_TEMP/rwx-netbird" ./client
+          CGO_ENABLED=1 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1" -o "$RUNNER_TEMP/netbird-server" ./combined
+          sha256sum "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server"
+          echo EXACT_PINNED_CUSTOM_CLIENT_AND_STOCK_SERVER_BUILD_PASS
+          CGO_ENABLED=0 go test -tags rwx_origin_lab ./shared/rwxorigin -run '^TestRWXFixed' -v
+          command -v tcpdump || { sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump; }
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$harness" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" | tee "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_TWO_UNIQUE_SETUP_KEY_REGISTRATIONS_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx 'ACTUAL_FORCE_RELAY_NO_STUN_PACKETS_PASS 0' "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_RECONNECT_NO_REREGISTRATION_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_FOREIGN_ADVERTISED_STUN_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_WRONG_TLS_IDENTITY_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_SYSTEMD_CGROUP_RESTART_RELAY_IDENTITY_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
+          grep -Fx ACTUAL_CUSTOM_CLIENT_CGROUP_FULL_LIFECYCLE_PASS "$RUNNER_TEMP/rwx-lifecycle.log"
