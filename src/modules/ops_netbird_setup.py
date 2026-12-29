@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 
 import ops_bridge as b
 import ops_netbird as nb
+import ops_netbird_fixed_runtime as fixed_runtime
 
 SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply', 'netbird.setup.status', 'netbird.setup.recover'}
 MUTATING = {'netbird.setup.apply', 'netbird.setup.recover'}
@@ -493,17 +494,25 @@ def _check_path(row,overlay):
 
 
 def _can_apply(spec):
-    # Fixed-origin custom runtime/rollback is not qualified. Never run the
-    # older stock JOIN path, even if one gate is accidentally toggled.
-    return INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED) and not spec['join']
+    install_ok=INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED)
+    return install_ok and (not spec['join'] or _fixed_join_enabled())
+
+
+def _fixed_join_enabled():
+    return JOIN_RELEASE_VERIFIED and FIXED_ORIGIN_JOIN_RELEASE_VERIFIED and fixed_runtime.CLIENT_ARTIFACT_RELEASE_VERIFIED
+
+
+def _fixed_paths(target):
+    # Fixed constants only; no path accepted in public payload.
+    return fixed_runtime.DEFAULT
 
 def _apply(panel,ident,keys):
     record=_load(ident)
-    require(not record['spec']['join'],'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
+    require(not record['spec']['join'] or _fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
     require(_can_apply(record['spec']),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
     require(record.get('state')=='planned' and 0<=time.time()-record['createdAt']<=TTL and not _pending(ident),'План истёк либо существует незавершённая операция.')
     require(set(keys)=={r['target'] for r in record['targets'] if r['needsKey']},'Для каждой выбранной новой регистрации нужен отдельный setup-key.')
-    spec=record['spec']; origin=management_url(spec['managementUrl']) if spec['join'] else CLOUD
+    spec=record['spec']; origin,pin=_fixed_origin(spec['managementUrl'],spec['fixedOriginIp']) if spec['join'] else (CLOUD,None)
     # Re-read all target identities and preflight before any writes. A later
     # host-key mismatch also fails in Remote.run rather than trying another IP.
     resolved=[]
@@ -514,6 +523,10 @@ def _apply(panel,ident,keys):
         # Compare immutable eligibility fields; no changes if another operator
         # installed or joined while the confirmation modal was open.
         require(all(state.get(k)==planned['before'].get(k) for k in ('architecture','installed','version','managementConnected','managementUrl','owned','stale')),'Состояние клиента изменилось после плана.')
+        if spec['join']:
+            require(not state['managementConnected'] and not state['signalConnected'],'Уже подключённый клиент нельзя переключать.')
+            _fixed_target_origin_check(target,origin,pin)
+            require(target.run(fixed_runtime.preflight_script(origin,pin,ident,_fixed_paths(planned['target']),state['installed']),timeout=25)=='FIXED_RUNTIME_PREFLIGHT_OK','Не подтверждена готовность фиксированного клиента.')
         resolved.append((planned,target,state))
     require(_panel_health(),'Панель не прошла проверку здоровья до операции.')
     record['state']='applying';_save(record)
@@ -521,7 +534,7 @@ def _apply(panel,ident,keys):
         row={'target':planned['target'],'label':planned['label'],'state':'started','routeDnsPreserved':None}
         public_before=nb._probe(planned['ipv4'],planned['port']) if planned['target']!='panel' else None
         record['results'].append(row);_save(record)
-        attempted_join=False; installed_now=False
+        attempted_join=False; installed_now=False; activated=False
         try:
             if planned['target']!='panel' and spec['join']:
                 local=_inspect(Local())
@@ -537,7 +550,11 @@ def _apply(panel,ident,keys):
                 attempted_join=True
                 row['state']='joining';_save(record)
                 key=keys.pop(planned['target'])
-                try: target.run(_join_script(key,'rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target'],origin,ident),timeout=65)
+                try:
+                    paths=_fixed_paths(planned['target'])
+                    require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
+                    activated=True
+                    require(target.run(fixed_runtime.join_script(origin,pin,ident,key,'rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target'],paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
                 finally: del key
                 current=_wait_join(target,origin)
             row['routeDnsPreserved']=_same_routes(current,before)
@@ -556,7 +573,7 @@ def _apply(panel,ident,keys):
                 # need separate action. This is warning, not a success claim.
                 row['state']='connected_overlay_blocked'
             row['changed']=installed_now or attempted_join
-            if attempted_join:target.run(_finish_join_script(ident),timeout=15)
+            # The operation marker remains to identify this exact side-by-side runtime.
         except Exception:
             row['state']='failed'
             row['reason']='Операция не подтверждена; рабочий маршрут панели не менялся.'
@@ -565,7 +582,12 @@ def _apply(panel,ident,keys):
                     # Only a setup-owned previously disconnected peer may be
                     # taken down after a failed enrollment. Never purge or
                     # revoke an existing account automatically.
-                    target.run(_finish_join_script(ident,down=True),timeout=30)
+                    if activated:
+                        require(target.run(fixed_runtime.rollback_script(origin,pin,ident,_fixed_paths(planned['target'])),timeout=50)=='FIXED_RUNTIME_ROLLED_BACK','Не подтверждён откат фиксированного клиента.')
+                    else:
+                        # Activation can fail after a transport interruption.
+                        # Require a clean original slot; never infer rollback.
+                        require(target.run(fixed_runtime.preflight_script(origin,pin,ident,_fixed_paths(planned['target']),True),timeout=25)=='FIXED_RUNTIME_PREFLIGHT_OK','Не подтверждён исходный клиент.')
                     state=_inspect(target)
                     row.update(_safe_view(state));row['routeDnsPreserved']=_same_routes(state,before)
                     if planned['target']!='panel':
@@ -612,7 +634,7 @@ def _catalog(panel):
         r=_load(p.stem)
         if r['state']!='planned':recent.append({k:r[k] for k in ('planId','createdAt','state')})
     recent=sorted(recent,key=lambda r:r['createdAt'],reverse=True)[:5]
-    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':False,'fixedOriginJoinEnabled':False,'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
+    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_fixed_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
 
 
 def _recover(panel,ident):
