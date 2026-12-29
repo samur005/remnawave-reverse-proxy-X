@@ -1,0 +1,47 @@
+name: Reproduce health proof expiry crossing real PostgreSQL lock
+on:
+  push:
+    branches: [candidate/management-reserve-cas-expiry-lab]
+    paths: ['.github/workflows/management-reserve-expiry.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch exact backend source and generate actual Prisma client
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend="$RUNNER_TEMP/backend-rwx"
+          git init "$backend"
+          git -C "$backend" remote add origin https://github.com/samur005/backend-X.git
+          git -C "$backend" fetch --depth=1 origin c65ae9af5bc76ab9382717ae1137ee117ee397e6
+          git -C "$backend" checkout --detach FETCH_HEAD
+          test "$(git -C "$backend" rev-parse HEAD)" = c65ae9af5bc76ab9382717ae1137ee117ee397e6
+          cd "$backend"
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm install --no-save --ignore-scripts --no-audit --no-fund tsx@4.20.6
+          DATABASE_URL=postgresql://fixture:fixture@127.0.0.1:5432/postgres DIRECT_URL=postgresql://fixture:fixture@127.0.0.1:5432/postgres node node_modules/prisma/build/index.js generate --generator client
+      - name: Qualify actual PostgreSQL CAS and per-process Valkey admission
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile experiments/management_reserve/broker_rfc1918.py
+          bash -n experiments/management_reserve/real_db_fixture.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server openssh-client iproute2 nftables openssl jq
+          export RWX_EXPECT_LEGACY_EXPIRY=1 RWX_EXPECT_MIGRATIONS=171
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RWX_EXPECT_LEGACY_EXPIRY,RWX_EXPECT_MIGRATIONS bash experiments/management_reserve/real_db_fixture.sh "$RUNNER_TEMP/backend-rwx" | tee "$RUNNER_TEMP/rwx-management-db.log"
+          grep -Fx REAL_DB_VALKEY_INTERNAL_ROUTE_CAS_ONLY_PASS "$RUNNER_TEMP/rwx-management-db.log"
+          grep -Fx LEGACY_EXPIRED_HEALTH_PROOF_APPLIED_AFTER_REAL_ROW_LOCK "$RUNNER_TEMP/rwx-management-db.log"
+
+# Bounded data fixture diagnostic retry; no product code changes.
+
+# Xray finalrule preserved with isolated explicit origin route.
+
+# Explicit origin readiness before any fixture data probe.
