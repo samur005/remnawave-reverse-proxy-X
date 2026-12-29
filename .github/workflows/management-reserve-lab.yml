@@ -1,0 +1,25 @@
+name: Isolated reverse SSH management prerequisite
+on:
+  push:
+    branches: [candidate/management-reserve-ssh-broker-lab]
+    paths: ['.github/workflows/management-reserve-lab.yml']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify isolated source and run real two-node lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m py_compile experiments/management_reserve/broker.py experiments/management_reserve/fixture.py
+          bash -n experiments/management_reserve/fixture.sh
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends openssh-server openssh-client iproute2 openssl jq
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash experiments/management_reserve/fixture.sh | tee "$RUNNER_TEMP/rwx-management-lab.log"
+          grep -Fx REVERSE_MANAGEMENT_PREREQUISITE_ONLY_PASS "$RUNNER_TEMP/rwx-management-lab.log"
