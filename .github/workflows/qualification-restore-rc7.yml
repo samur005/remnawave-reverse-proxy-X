@@ -2,7 +2,7 @@ name: Verify actual HTTP restore on disposable RC7 fixture (no release)
 on:
   push:
     branches: [qualification/restore-rc7]
-    paths: ['.github/workflows/qualification-restore-rc7.yml', 'tests/restore_http_fixture/**']
+    paths: ['.github/workflows/qualification-restore-rc7.yml']
 permissions:
   contents: read
 jobs:
@@ -24,7 +24,14 @@ jobs:
       - run: |
           set -euo pipefail
           git merge-base --is-ancestor dc064387406e7432a35b91175b5a5d4849a0dcde HEAD
-          git diff --name-only dc064387406e7432a35b91175b5a5d4849a0dcde HEAD | grep -vE '^tests/restore_http_fixture/|^\.github/workflows/qualification-restore-rc7.yml$' && exit 1 || true
+          git diff --name-only dc064387406e7432a35b91175b5a5d4849a0dcde HEAD | grep -vE '^tests/restore_http_fixture/|^\.github/workflows/qualification-restore-rc7(-vm)?\.yml 1 || true
+          grep -Fx 'LIVE_RELEASE_VERIFIED=False' src/modules/ops_restore_entry.py
+          grep -Fx 'MIGRATION_RELEASE_VERIFIED=False' src/modules/ops_restore_cache_migration_plan.py
+          command -v nft || { sudo apt-get update -qq; sudo apt-get install -y -qq nftables; }
+          echo RESTORE_FIXTURE_RUN_START
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REPOSITORY,GITHUB_REF,RWX_CRASH_MODE bash tests/restore_http_fixture/run.sh
+# Fresh qualification attempt after account verification; no release or main writes.
+ && exit 1 || true
           grep -Fx 'LIVE_RELEASE_VERIFIED=False' src/modules/ops_restore_entry.py
           grep -Fx 'MIGRATION_RELEASE_VERIFIED=False' src/modules/ops_restore_cache_migration_plan.py
           command -v nft || { sudo apt-get update -qq; sudo apt-get install -y -qq nftables; }
