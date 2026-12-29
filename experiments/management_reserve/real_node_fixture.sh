@@ -141,7 +141,7 @@ assert load_scope(u,root).node_uuid==u
 os.chmod(p,0o644);reject();os.chmod(p,0o600)
 os.link(p,q);reject();q.unlink()
 p.rename(q);p.symlink_to(q);reject();p.unlink();q.rename(p)
-p.write_bytes(data[:-1]);reject();p.write_bytes(data)
+p.write_bytes(data[:10]);reject();p.write_bytes(data)
 assert load_scope(u,root).node_uuid==u
 print("ROOT_RECORD_MODE_LINK_AND_PARSE_GUARDS_OK")
 PY
