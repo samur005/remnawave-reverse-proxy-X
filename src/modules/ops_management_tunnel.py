@@ -293,6 +293,10 @@ def transform_iptables_save(iptables_text: str, panel_ip: str, port: int = 2222)
                 if re.search(r"-j\s+(?:DROP|REJECT)(?:\s|$)", line):
                     saw_rn_api_drop = True
                 continue
+            if _is_port_match(line, port) and re.search(r"-j\s+ACCEPT(?:\s|$)", line):
+                m_src = re.search(r"(?:^|\s)-s\s+([0-9.]+)(?:/32)?(?:\s|$)", line)
+                if m_src and _valid_ipv4(m_src.group(1)) and m_src.group(1) not in (panel_ip, "127.0.0.1"):
+                    continue
             if _is_port_drop(line, port):
                 if not inserted:
                     out.append(lo_rule)
@@ -479,8 +483,8 @@ def probe_via_socks5h(broker_host: str, broker_port: int, username: str, passwor
 class LocalSocks5hBroker:
     """Minimal authenticated SOCKS5h proxy bound to 127.0.0.1:<brokerPort>."""
 
-    def __init__(self, broker_port: int, forward_host: str, forward_port: int, username: str, password: str):
-        self.broker_host = "127.0.0.1"
+    def __init__(self, broker_port: int, forward_host: str, forward_port: int, username: str, password: str, broker_host: str = "127.0.0.1"):
+        self.broker_host = broker_host
         self.broker_port = broker_port
         self.forward_host = forward_host
         self.forward_port = forward_port
@@ -623,7 +627,26 @@ class ManagementRemote:
         return self._remote.run(script, timeout=timeout)
 
     def ssh_base_cmd(self) -> list[str]:
-        return list(self._remote.base_cmd)
+        argv = list(getattr(self._remote, "argv", []))
+        if not argv:
+            return list(getattr(self._remote, "base_cmd", ["ssh"]))
+        base = argv[:-1]
+        cleaned = []
+        i = 0
+        while i < len(base):
+            if base[i] == "-o" and i + 1 < len(base) and base[i + 1] == "ClearAllForwardings=yes":
+                cleaned.extend(["-o", "ClearAllForwardings=no"])
+                i += 2
+                continue
+            cleaned.append(base[i])
+            i += 1
+        return cleaned
+
+    def ssh_target(self) -> str:
+        argv = getattr(self._remote, "argv", None)
+        if argv:
+            return argv[-1]
+        return getattr(self._remote, "target", f"root@{self.ipv4}")
 
     def probe_loopback_tls(self, port: int, timeout: float = 8.0) -> dict:
         local_port = _find_free_local_port(REVERSE_PORT_MIN, REVERSE_PORT_MAX)
@@ -633,7 +656,7 @@ class ManagementRemote:
                 "-N",
                 "-o", "ExitOnForwardFailure=yes",
                 "-L", f"127.0.0.1:{local_port}:127.0.0.1:{port}",
-                self._remote.target,
+                self.ssh_target(),
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -674,7 +697,7 @@ class ManagementRemote:
                 "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=3",
                 "-L", f"127.0.0.1:{reverse_port}:127.0.0.1:{node_port}",
-                self._remote.target,
+                self.ssh_target(),
             ],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -754,15 +777,48 @@ def _detect_panel_public_ip() -> str:
     raise ManagementTunnelError("Не удалось определить текущий IPv4 панели.")
 
 
+def _detect_broker_host() -> str:
+    env_host = os.environ.get("RWX_TUNNEL_BROKER_HOST", "").strip()
+    if env_host:
+        try:
+            addr = ipaddress.IPv4Address(env_host)
+            if addr.is_loopback or addr.is_private:
+                return env_host
+        except ValueError:
+            pass
+    try:
+        nm = subprocess.run(
+            ["docker", "inspect", "-f", "{{.HostConfig.NetworkMode}}", "remnawave"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3, check=False,
+        )
+        if nm.returncode == 0 and nm.stdout.strip() and nm.stdout.strip() != "host":
+            gw = subprocess.run(
+                ["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.Gateway}} {{end}}", "remnawave"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=3, check=False,
+            )
+            if gw.returncode == 0:
+                for tok in gw.stdout.strip().split():
+                    try:
+                        addr = ipaddress.IPv4Address(tok)
+                        if addr.is_private or addr.is_loopback:
+                            return tok
+                    except ValueError:
+                        continue
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "127.0.0.1"
+
+
 def _is_managed_proxy_url(proxy_url: str | None, state: dict | None) -> bool:
     if not proxy_url or not isinstance(proxy_url, str):
         return False
     if not state or state.get("state") != "reverse_active":
         return False
     parsed = urllib.parse.urlparse(proxy_url)
+    expected_host = state.get("brokerHost") or "127.0.0.1"
     return (
         parsed.scheme == "socks5h"
-        and parsed.hostname == "127.0.0.1"
+        and parsed.hostname == expected_host
         and parsed.port == state.get("brokerPort")
     )
 
@@ -1165,21 +1221,28 @@ def apply_switch(
     }
     _write_json(_state_file(directory, nuuid), journal)
 
+    broker_host = _detect_broker_host() if broker_factory is LocalSocks5hBroker else "127.0.0.1"
+    journal["brokerHost"] = broker_host
+    _write_json(_state_file(directory, nuuid), journal)
+
     remote = remote_factory(snap["ipv4"], snap["address"])
     broker = None
     proxy_updated = False
     try:
         remote.start_local_forward(reverse_port, snap["port"])
-        broker = broker_factory(broker_port, "127.0.0.1", reverse_port, username, password)
+        if broker_factory is LocalSocks5hBroker:
+            broker = broker_factory(broker_port, "127.0.0.1", reverse_port, username, password, broker_host=broker_host)
+        else:
+            broker = broker_factory(broker_port, "127.0.0.1", reverse_port, username, password)
         broker.start()
 
-        probe = socks_probe_fn("127.0.0.1", broker_port, username, password, "127.0.0.1", snap["port"])
+        probe = socks_probe_fn(broker_host, broker_port, username, password, "127.0.0.1", snap["port"])
         require(probe.get("ok") and probe.get("fingerprint") == expected_fp,
                 "Проверка TLS через локальный резервный брокер не прошла.")
         require(probe.get("mtlsRejected") is True,
                 "Через резервный брокер нода не отклонила подключение без клиентского сертификата.")
 
-        proxy_url = f"socks5h://{username}:{password}@127.0.0.1:{broker_port}"
+        proxy_url = f"socks5h://{username}:{password}@{broker_host}:{broker_port}"
         panel.set_node_proxy_url(nuuid, proxy_url)
         proxy_updated = True
 
@@ -1193,7 +1256,7 @@ def apply_switch(
             "operationId": op_id,
             "nodeUuid": nuuid,
             "routeState": "switched_reverse",
-            "brokerHost": "127.0.0.1",
+            "brokerHost": broker_host,
             "brokerPort": broker_port,
             "reversePort": reverse_port,
             "tlsFingerprint": expected_fp,
@@ -1363,7 +1426,7 @@ def _apply_reconciled_rules_remote(remote, ipt_new: str, ufw_active: bool, stale
     if ipt_new.strip():
         encoded = ipt_new.encode("utf-8").hex()
         remote.run(
-            f"set -o pipefail; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' | iptables-restore",
+            f"set -e; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' > \"$tmp\"; iptables-restore < \"$tmp\"",
             timeout=20,
         )
     if ufw_active:
@@ -1470,7 +1533,7 @@ def _restore_firewall_backup_remote(remote, backup_payload: dict):
     if ipt_before.strip():
         encoded = ipt_before.encode("utf-8").hex()
         remote.run(
-            f"set -o pipefail; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' | iptables-restore",
+            f"set -e; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' > \"$tmp\"; iptables-restore < \"$tmp\"",
             timeout=20,
         )
 
