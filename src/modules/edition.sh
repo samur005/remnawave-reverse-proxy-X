@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="ddfbaef731bccf03760d9c13942accab27749de8"
+RWX_MAINTENANCE_COMMIT="804b2d636a90b9d34f00b8d10c58d41748340a3e"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -54,7 +54,7 @@ rwx_install_verified_maintenance() (
     work=$(mktemp -d) || return 1
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
-976ded9353940609ba8ebde97d2aea0efe27be4f9e199d2446484c7844546df7  ops-install.sh
+ae262728b9fc7392aae0c8bdd56213dca6d7143286bcf46311de8c529105f726  ops-install.sh
 a55c906dab93f359ba8803dcccb363e12db1cdab4b0577c1c1a27af2192c0ca3  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
@@ -85,7 +85,8 @@ cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_ca
 131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029  ops_orion_index.html
 ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
 c7cc6e032945e71d8c1dca451752862a492817db65c698109da4f25e624e8cb8  ops_direct_cascade.py
-f7bf580954a825facd71005b2b3974ef80e800731ef66583adbc10e448343fc2  ops_netbird_setup.py
+bdf2a6df8a72c30bb606a224694614f3a77034f24c1ebadb8580777342c9a72c  ops_netbird_setup.py
+c6da582292aec47a52be9e5754f857261b6a98abce7a1e42e1395b182d86cb82  ops_netbird_fixed_runtime.py
 95dac963b2cd8f75e19edfe86a532fa37384e8594fc53e9df14a669980a58c0c  ops_certificates.py
 RWX_MANIFEST
     # Reinstall preflight and actual installation can invoke this twice.
