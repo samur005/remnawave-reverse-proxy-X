@@ -149,6 +149,21 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _normalize_iptables_for_digest(text: str) -> str:
+    out = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        line = re.sub(r"^(:[A-Za-z0-9_-]+\s+[A-Z-]+\s+)\[\d+:\d+\]$", r"\g<1>[0:0]", line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def _rules_digest(ipt_raw: str, ufw_raw: str) -> str:
+    return _sha256_text(_normalize_iptables_for_digest(ipt_raw) + "\n---UFW---\n" + ufw_raw.strip())
+
+
 # ---------------------------------------------------------------------------
 # Pure firewall audit & idempotent transformation (port 2222 / managementPort)
 # ---------------------------------------------------------------------------
@@ -1301,7 +1316,7 @@ def firewall_plan(
     ipt_raw = remote.run("iptables-save 2>/dev/null || true", timeout=15)
     ufw_raw = remote.run("LC_ALL=C ufw status numbered 2>/dev/null || true", timeout=15)
     audit = combined_firewall_audit(ipt_raw, ufw_raw, panel_ip, port)
-    rules_digest = _sha256_text(ipt_raw + "\n---UFW---\n" + ufw_raw)
+    rules_digest = _rules_digest(ipt_raw, ufw_raw)
 
     actions = []
     if not audit["loopbackAllowed"]:
@@ -1381,7 +1396,7 @@ def firewall_apply(
 
     ipt_before = remote.run("iptables-save 2>/dev/null || true", timeout=15)
     ufw_before = remote.run("LC_ALL=C ufw status numbered 2>/dev/null || true", timeout=15)
-    cur_digest = _sha256_text(ipt_before + "\n---UFW---\n" + ufw_before)
+    cur_digest = _rules_digest(ipt_before, ufw_before)
     require(cur_digest == plan["rulesDigest"], "Правила фаервола на ноде изменились после составления плана.")
 
     try:
