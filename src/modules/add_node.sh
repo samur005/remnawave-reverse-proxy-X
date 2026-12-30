@@ -721,7 +721,7 @@ an_auto_deploy() {
     # the rule has to land now or the panel never reaches the node.
     panel_ip=$(an_panel_public_ip)
     if [ -n "$panel_ip" ]; then
-        if re_run_host_n "$host" "ufw allow from $panel_ip to any port 2222 proto tcp" >/dev/null 2>&1; then
+        if re_run_host_n "$host" "ufw allow in on lo to any port 2222 proto tcp comment rn-api-lo && ufw allow from $panel_ip to any port 2222 proto tcp comment rn-api-panel" >/dev/null 2>&1; then
             step_ok "${LANG[AN_UFW_2222_OK]}" >&2
         else
             echo -e "${COLOR_YELLOW}${LANG[AN_UFW_2222_FAIL]}${COLOR_RESET}" >&2

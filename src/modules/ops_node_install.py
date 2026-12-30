@@ -329,6 +329,7 @@ chmod 755 www; chmod 644 www/index.html Caddyfile
     # for collisions. Inactive UFW has no pre-existing rules and only SSH listens.
     if r["firewall"]!="active":
         commands+=f"ufw allow {sshport}/tcp comment {owner} >/dev/null\n"
+    commands+=f"ufw allow in on lo to any port {snap['managementPort']} proto tcp comment {owner} >/dev/null\n"
     commands+=f"ufw allow from {src} to any port {snap['managementPort']} proto tcp comment {owner} >/dev/null\n"
     for p in sorted({i["port"] for i in snap["inbounds"]}|({80} if snap["selfsteal"] else set())):
         commands+=f"ufw allow from 0.0.0.0/0 to any port {p} proto tcp comment {owner} >/dev/null\n"
@@ -408,6 +409,7 @@ if command -v ufw >/dev/null; then
     # remembers added rules even while inactive, unlike `status numbered`.
     r=data['remote']; snap=data['snapshot']; delete=[]
     if r['firewall']!='active': delete.append(f"{r['sshport']}/tcp")
+    delete.append(f"in on lo to any port {snap['managementPort']} proto tcp")
     delete.append(f"from {r['source']} to any port {snap['managementPort']} proto tcp")
     delete.extend(f"from 0.0.0.0/0 to any port {p} proto tcp" for p in sorted({i['port'] for i in snap['inbounds']}|({80} if snap['selfsteal'] else set())))
     for rule in delete:
