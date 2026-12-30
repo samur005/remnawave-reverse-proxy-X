@@ -1,0 +1,34 @@
+name: NetBird X published lab package fixture
+on:
+  push:
+    branches: ['candidate/netbird-x-release-package-check-20261230']
+    paths:
+      - tests/netbird_x_published_lab_package_test.py
+      - .github/workflows/netbird-x-published-lab-package.yml
+permissions:
+  contents: read
+jobs:
+  verify-lab-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch two published files from the exact lab prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          mkdir -m 755 lab-download
+          gh release download rwx-fixed-origin-lab-553c052-linux-amd64 --repo samur005/netbird-X --dir lab-download \
+            --pattern netbird-x-fixed-origin-lab-linux-amd64.tar.gz \
+            --pattern netbird-x-fixed-origin-lab-linux-amd64.tar.gz.sha256
+      - name: Offline verification, never install or enroll
+        run: |
+          set -euo pipefail
+          test "$(git hash-object src/modules/ops_netbird_fixed_runtime.py)" = d4ee041dad3cdf6006a30a8cc3aed96b1b790cd7
+          test "$(git hash-object src/modules/ops_netbird_setup.py)" = 31dcd610d71353c3543b55d67fdab54e72b43bf7
+          sudo timeout 60s unshare -n -- env -i PATH=/usr/bin:/bin python3 -B tests/netbird_x_published_lab_package_test.py lab-download
+          test -z "$(git status --porcelain -- src/modules)"
