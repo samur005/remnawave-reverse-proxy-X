@@ -156,7 +156,40 @@ class Tests(unittest.TestCase):
     def test_fixed_catalog_reports_both_gates_hard_closed(self):
         with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'JOIN_RELEASE_VERIFIED',True),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True):
             c=n._catalog(None)
-            self.assertFalse(c['joinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
+            self.assertTrue(c['cloudJoinEnabled']);self.assertTrue(c['joinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
+        with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'JOIN_RELEASE_VERIFIED',False),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True):
+            c=n._catalog(None)
+            self.assertFalse(c['cloudJoinEnabled']);self.assertFalse(c['joinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
+    def test_cloud_join_plan_apply_idempotent_and_no_secret_leak(self):
+        p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+        self.assertTrue(p['applyEnabled']);self.assertTrue(p['join']);self.assertEqual(p['managementUrl'],CLOUD)
+        self.assertNotIn('fixedOriginIp',p);self.assertTrue(p['targets'][0]['needsKey'])
+        # Extra fixedOriginIp with Cloud origin must be rejected
+        with self.assertRaises(ValueError):
+            n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD,'fixedOriginIp':FIXED_IP})
+        # Apply Cloud join
+        res=n._apply(None,p['planId'],{'panel':KEY})
+        self.assertEqual(res['state'],'completed')
+        self.assertEqual(res['results'][0]['state'],'connected')
+        self.assertEqual(res['results'][0]['overlayAddress'],'100.64.1.1')
+        self.assertTrue(res['results'][0]['routeDnsPreserved'])
+        self.assertNotIn(KEY,json.dumps(res))
+        self.assertNotIn(KEY,(n.STATE_DIR/(p['planId']+'.json')).read_text())
+        # Idempotent second join: already connected to Cloud -> needsKey=False, no netbird up re-run
+        cmds_before=len(self.panel.commands)
+        p2=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+        self.assertFalse(p2['targets'][0]['needsKey'])
+        res2=n._apply(None,p2['planId'],{})
+        self.assertEqual(res2['state'],'completed')
+        self.assertEqual(res2['results'][0]['state'],'connected')
+        self.assertEqual(len(self.panel.commands),cmds_before)
+    def test_cloud_join_rollback_on_route_change(self):
+        self.panel.changed_route=True
+        p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+        res=n._apply(None,p['planId'],{'panel':KEY})
+        self.assertEqual(res['state'],'partial')
+        self.assertEqual(res['results'][0]['state'],'failed_disconnected')
+        self.assertFalse(self.panel.state['managementConnected'])
     def test_plan_state_changed_and_stale_fail_before_writes(self):
         p=self.plan();self.panel.state=state(True,False,True)
         with self.assertRaises(n.b.BridgeError):n._apply(None,p['planId'],{})

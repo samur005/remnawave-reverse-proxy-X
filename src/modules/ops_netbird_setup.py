@@ -35,7 +35,8 @@ REMOTE_INSTALL_RELEASE_VERIFIED = True
 # Actual pinned ARM64 .deb installed locally and over authenticated pinned SSH
 # on disposable native aarch64 systemd hosts. Enrollment remains separate.
 ARM64_INSTALL_RELEASE_VERIFIED = True
-JOIN_RELEASE_VERIFIED = False
+# LAB-ONLY BRANCH (candidate/netbird-join-cloud-lab-20261231): Cloud join enabled for Stage B lab qualification only; never flip on main.
+JOIN_RELEASE_VERIFIED = True
 FIXED_ORIGIN_JOIN_RELEASE_VERIFIED = False
 # Candidate artifact provenance only; not a released or installed package.
 FIXED_CLIENT_UPSTREAM_COMMIT = 'dbbf6a730b75af45b6b62b0805b5ed6b14f14048'
@@ -137,7 +138,11 @@ def _fixed_target_origin_check(target,origin,ip):
 
 def parse_plan(payload):
     fields={'includePanel','nodeUuids','join','managementUrl'}
-    if type(payload.get('join')) is not bool or set(payload)!=(fields|{'fixedOriginIp'} if payload['join'] else fields):
+    if type(payload.get('join')) is not bool:
+        raise ValueError('Invalid NetBird setup plan')
+    is_cloud = payload.get('managementUrl') == CLOUD
+    expected_fields = fields if (not payload['join'] or is_cloud) else (fields | {'fixedOriginIp'})
+    if set(payload) != expected_fields:
         raise ValueError('Invalid NetBird setup plan')
     if type(payload['includePanel']) is not bool or not isinstance(payload['nodeUuids'],list) or len(payload['nodeUuids'])>MAX_NODES:
         raise ValueError('Invalid NetBird target list')
@@ -146,8 +151,11 @@ def parse_plan(payload):
         raise ValueError('Duplicate/empty target list')
     result={'includePanel':payload['includePanel'],'nodeUuids':nodes,'join':payload['join'],'managementUrl':CLOUD}
     if payload['join']:
-        origin,ip=_fixed_origin(payload['managementUrl'],payload['fixedOriginIp'])
-        result.update(managementUrl=origin,fixedOriginIp=ip)
+        if is_cloud:
+            result['managementUrl']=management_url(CLOUD)
+        else:
+            origin,ip=_fixed_origin(payload['managementUrl'],payload['fixedOriginIp'])
+            result.update(managementUrl=origin,fixedOriginIp=ip)
     elif payload['managementUrl']!=CLOUD:
         raise ValueError('Unexpected management URL for installation only')
     return result
@@ -359,7 +367,8 @@ def _blocking(state,join,origin):
 def _plan(panel,spec):
     require(not _pending(), 'Есть незавершённая операция NetBird. Сначала проверьте её.')
     local=_inspect(Local())
-    if spec['join']:
+    cloud_join=_is_cloud_join(spec)
+    if spec['join'] and not cloud_join:
         # A stock connected peer is never adopted as a fixed-policy custom
         # peer. Initial candidate requires a disconnected panel selected;
         # remote-only join and actual mutation remain unqualified.
@@ -368,7 +377,7 @@ def _plan(panel,spec):
     for ident in (['panel'] if spec['includePanel'] else [])+spec['nodeUuids']:
         identity,target=_target(panel,ident); state=local if ident=='panel' else _inspect(target)
         _blocking(state,spec['join'],spec['managementUrl'])
-        if spec['join']:
+        if spec['join'] and not cloud_join:
             require(not state['managementConnected'],'Уже подключённый клиент NetBird нельзя переключать этим мастером.')
             _fixed_target_origin_check(target,spec['managementUrl'],spec['fixedOriginIp'])
         rows.append(dict(identity, before=state, install=not state['installed'], needsKey=spec['join'] and not state['managementConnected']))
@@ -493,9 +502,19 @@ def _check_path(row,overlay):
     return paths
 
 
+def _is_cloud_join(spec):
+    return bool(spec.get('join') and spec.get('managementUrl') == CLOUD)
+
+
+def _cloud_join_enabled():
+    return JOIN_RELEASE_VERIFIED
+
+
 def _can_apply(spec):
     install_ok=INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED)
-    return install_ok and (not spec['join'] or _fixed_join_enabled())
+    if not spec['join']:
+        return install_ok
+    return install_ok and (_cloud_join_enabled() if _is_cloud_join(spec) else _fixed_join_enabled())
 
 
 def _fixed_join_enabled():
@@ -508,11 +527,22 @@ def _fixed_paths(target):
 
 def _apply(panel,ident,keys):
     record=_load(ident)
-    require(not record['spec']['join'] or _fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
-    require(_can_apply(record['spec']),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
+    spec=record['spec']
+    cloud_join=_is_cloud_join(spec)
+    if spec['join']:
+        if cloud_join:
+            require(_cloud_join_enabled(),'Подключение к NetBird Cloud пока не прошло квалификацию.')
+        else:
+            require(_fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
+    require(_can_apply(spec),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
     require(record.get('state')=='planned' and 0<=time.time()-record['createdAt']<=TTL and not _pending(ident),'План истёк либо существует незавершённая операция.')
     require(set(keys)=={r['target'] for r in record['targets'] if r['needsKey']},'Для каждой выбранной новой регистрации нужен отдельный setup-key.')
-    spec=record['spec']; origin,pin=_fixed_origin(spec['managementUrl'],spec['fixedOriginIp']) if spec['join'] else (CLOUD,None)
+    if not spec['join']:
+        origin,pin=CLOUD,None
+    elif cloud_join:
+        origin,pin=management_url(CLOUD),None
+    else:
+        origin,pin=_fixed_origin(spec['managementUrl'],spec['fixedOriginIp'])
     # Re-read all target identities and preflight before any writes. A later
     # host-key mismatch also fails in Remote.run rather than trying another IP.
     resolved=[]
@@ -523,7 +553,7 @@ def _apply(panel,ident,keys):
         # Compare immutable eligibility fields; no changes if another operator
         # installed or joined while the confirmation modal was open.
         require(all(state.get(k)==planned['before'].get(k) for k in ('architecture','installed','version','managementConnected','managementUrl','owned','stale')),'Состояние клиента изменилось после плана.')
-        if spec['join']:
+        if spec['join'] and not cloud_join:
             require(not state['managementConnected'] and not state['signalConnected'],'Уже подключённый клиент нельзя переключать.')
             _fixed_target_origin_check(target,origin,pin)
             require(target.run(fixed_runtime.preflight_script(origin,pin,ident,_fixed_paths(planned['target']),state['installed']),timeout=25)=='FIXED_RUNTIME_PREFLIGHT_OK','Не подтверждена готовность фиксированного клиента.')
@@ -550,13 +580,19 @@ def _apply(panel,ident,keys):
                 attempted_join=True
                 row['state']='joining';_save(record)
                 key=keys.pop(planned['target'])
+                hostname='rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target']
                 try:
-                    paths=_fixed_paths(planned['target'])
-                    require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
-                    activated=True
-                    require(target.run(fixed_runtime.join_script(origin,pin,ident,key,'rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target'],paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
+                    if cloud_join:
+                        require(target.run(_join_script(key,hostname,origin,ident),timeout=65)=='JOIN_SUBMITTED','Не подтверждено подключение клиента NetBird.')
+                    else:
+                        paths=_fixed_paths(planned['target'])
+                        require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
+                        activated=True
+                        require(target.run(fixed_runtime.join_script(origin,pin,ident,key,hostname,paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
                 finally: del key
                 current=_wait_join(target,origin)
+                if cloud_join:
+                    require(target.run(_finish_join_script(ident,down=False),timeout=25)=='JOIN_FINISHED','Не удалось завершить маркер подключения NetBird.')
             row['routeDnsPreserved']=_same_routes(current,before)
             require(row['routeDnsPreserved'],'После подключения изменились прежние маршруты или DNS.')
             row.update(_safe_view(current))
@@ -582,7 +618,9 @@ def _apply(panel,ident,keys):
                     # Only a setup-owned previously disconnected peer may be
                     # taken down after a failed enrollment. Never purge or
                     # revoke an existing account automatically.
-                    if activated:
+                    if cloud_join:
+                        require(target.run(_finish_join_script(ident,down=True),timeout=35)=='JOIN_FINISHED','Не подтверждён откат подключения NetBird.')
+                    elif activated:
                         require(target.run(fixed_runtime.rollback_script(origin,pin,ident,_fixed_paths(planned['target'])),timeout=50)=='FIXED_RUNTIME_ROLLED_BACK','Не подтверждён откат фиксированного клиента.')
                     else:
                         # Activation can fail after a transport interruption.
@@ -634,7 +672,7 @@ def _catalog(panel):
         r=_load(p.stem)
         if r['state']!='planned':recent.append({k:r[k] for k in ('planId','createdAt','state')})
     recent=sorted(recent,key=lambda r:r['createdAt'],reverse=True)[:5]
-    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_fixed_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
+    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_cloud_join_enabled() or _fixed_join_enabled(),'cloudJoinEnabled':_cloud_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
 
 
 def _recover(panel,ident):
