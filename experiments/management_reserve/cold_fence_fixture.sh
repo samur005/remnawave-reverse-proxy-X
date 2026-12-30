@@ -8,7 +8,7 @@ net=rwx-fence-lab
 pg=rwx-fence-pg
 cache=rwx-fence-cache
 app=rwx-fence-backend
-image='ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc8-direct'
+image='ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc11-panel-ip'
 ! docker network inspect "$net" >/dev/null 2>&1
 for c in "$pg" "$cache" "$app" rwx-fence-extra-pg rwx-fence-extra-cache rwx-fence-init; do ! docker inspect "$c" >/dev/null 2>&1; done
 cleanup(){
@@ -24,12 +24,13 @@ cleanup(){
   exit "$rc"
 }
 trap cleanup EXIT
-# Exact RC8 product backend artifact, no source/release modifications.
-curl -fLsS --retry 3 https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc8-direct/image-3.4.11-x.37-v63-rc8-direct-linux-amd64.tar.gz -o "$root/backend.tar.gz"
-printf '%s  %s\n' ff4713826cc44cb5013616127d90f5fc0692c1cc436bfc47503aa622e502b809 "$root/backend.tar.gz" | sha256sum -c -
+# Exact RC11 product backend artifact, no source/release modifications.
+curl -fLsS --retry 3 https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc11-panel-ip/image-3.4.11-x.37-v63-rc11-panel-ip-linux-amd64.tar.gz -o "$root/backend.tar.gz"
+printf '%s  %s\n' cb98964f8a01cd11cd40c4059d6e52e3e743fbf7235db883deabd06c205ab766 "$root/backend.tar.gz" | sha256sum -c -
+test "$(stat -c %s "$root/backend.tar.gz")" = 179299867
 gzip -t "$root/backend.tar.gz"; docker load -i "$root/backend.tar.gz"
 found=$(docker image inspect "$image" --format '{{.Id}}')
-test "$found" = sha256:d4732208eccc92e1ba008f1aa9865f6a5167cd76209b14deb9abb797eb443c67 || test "$found" = sha256:9ff459ecffee1f892b9f4b6f7cf4b43721aa37acca1204a27eb725eeea1ee43a
+test "$found" = sha256:69d9dc75d197259d18aa6858f84e315e9d861f02b4e289c1662d6c640977dd8b || test "$found" = sha256:e7cd90e48ba1b4c874694d11896f55363eca6b574c11b982c7c5636115b1122d
 docker pull postgres:18.6
 docker pull valkey/valkey:9.1.2-alpine
 docker network create --internal --subnet 10.239.31.0/24 --gateway 10.239.31.1 "$net" >/dev/null
@@ -104,7 +105,7 @@ wait_ready(){
 }
 wait_ready
 # Real API producer creates ordinary subscriber with actual product code.
-pw="Fixture-$(openssl rand -hex 10)"
+pw="Fixture1-$(openssl rand -hex 10)"
 token=$(docker exec "$app" curl -fsS -H 'x-forwarded-for: 127.0.0.1' -H 'x-forwarded-proto: https' -H 'X-Remnawave-Client-Type: browser' -H 'Accept: application/json' -H 'Content-Type: application/json' \
   -d "$(jq -nc --arg u fence_fixture_admin --arg p "$pw" '{username:$u,password:$p}')" \
   http://127.0.0.1:3000/api/auth/register | jq -er '.response.accessToken')
