@@ -1,6 +1,6 @@
 # Installing Remnawave X
 
-A practical guide for the [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) installer (`main` branch, script version `3.8.4-x.21`). This is a fork of the eGames installer: it can deploy official Remnawave or the **Remnawave X** edition with qWDTT.
+A practical guide for the [samur005/remnawave-reverse-proxy-X](https://github.com/samur005/remnawave-reverse-proxy-X) installer (`main` branch, script version `3.8.4-x.23`). This is a fork of the eGames installer: it can deploy official Remnawave or the **Remnawave X** edition with qWDTT.
 
 Русская версия: [install.md](./install.md).
 
@@ -56,13 +56,13 @@ The script then asks which web server to use (NGINX or Caddy) and for the domain
 On the first install (if no edition is saved yet) the script asks which images to use:
 
 1. **Official Remnawave** — `remnawave/backend:3` and `remnawave/node:latest`. No qWDTT UI.
-2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc9-telegram` and `ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
+2. **Remnawave X with qWDTT and AmneziaWG** — `ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc11-panel-ip` and `ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1`. The panel gets qWDTT and AmneziaWG sections; the node runs the sidecars.
 
 The Official edition uses `remnawave/subscription-page:latest`. Remnawave X uses `ghcr.io/samur005/subscription-page-x:latest` (the fork branded Remnawave X). That page includes an **AntiBS2client** card with a download link to [the GitHub releases](https://github.com/samur005/AntiBS2client-releases/releases/latest) and the app icon from the program sources. Caddy (and Nginx) forward `X-Forwarded-Proto` and `X-Forwarded-For` to the subscription page: without those headers the official page root returns 502, even if `https://<sub>/<shortUuid>` still opens.
 
 The choice is stored in `/usr/local/remnawave_reverse/edition` (`official` or `custom`). You can change it later in the panel management menu: “Switch Official / Remnawave X images”. A plain `docker compose pull` will not replace panel and node images with the other edition: the installer rewrites `image:` lines to match the saved edition.
 
-The pinned RC9 backend and Node-X image archives are verified for Linux amd64 (x86_64). This architecture restriction is independent of the supported architectures for the NetBird package-install feature. RC9 includes the direct cascade wizard; automatic NetBird JOIN, reserve management SSH failover and live database/cache restore writes in the web panel remain gated off. See the [RC9 release notes](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc9-telegram). New Telegram backup settings default to encryption off; the existing encrypted configuration is preserved. Unencrypted exports require explicit risk acknowledgement and verification.
+The pinned RC11 backend and Node-X image archives are verified for Linux amd64 (x86_64). This architecture restriction is independent of the supported architectures for the NetBird package-install feature. RC11 includes the direct cascade wizard and the administrator-operated panel IPv4 migration planner; automatic NetBird JOIN, reserve management SSH failover and live database/cache restore writes in the web panel remain gated off. See the [RC11 release notes](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc11-panel-ip). New Telegram backup settings default to encryption off; the existing encrypted configuration is preserved. Unencrypted exports require explicit risk acknowledgement and verification.
 
 qWDTT and AmneziaWG require the Remnawave X edition (option 2).
 
@@ -147,9 +147,9 @@ Users get `vpn://` links (AmneziaVPN format) in the regular subscription, JSON a
 ## Updates and images
 
 - Update the installer and the stack from the `rr` menu (panel management / update). For the Remnawave X edition this pulls `ghcr.io/samur005/backend-x`, `ghcr.io/samur005/node-x` and `ghcr.io/samur005/subscription-page-x`. The Official edition still uses `remnawave/backend`, `remnawave/node` and `remnawave/subscription-page`.
-- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Installer `3.8.4-x.21` selects the verified [`3.4.11-x.37-v63-rc9-telegram` amd64 image](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc9-telegram) for fresh installs, reinstalls and updates of Remnawave X. Update `rr` to `3.8.4-x.21` or later before running the panel update. For a newer release, update the installer and check its matching image pins. Custom Compose override files are preserved; check whether yours pins a different image.
+- Panel images: [ghcr.io/samur005/backend-x](https://github.com/samur005/backend-X/pkgs/container/backend-x). Installer `3.8.4-x.23` selects the verified [`3.4.11-x.37-v63-rc11-panel-ip` amd64 image](https://github.com/samur005/backend-X/releases/tag/3.4.11-x.37-v63-rc11-panel-ip) for fresh installs, reinstalls and updates of Remnawave X. Update `rr` to `3.8.4-x.23` or later before running the panel update. For a newer release, update the installer and check its matching image pins. Custom Compose override files are preserved; check whether yours pins a different image.
 - For installations with the palette, the installer verifies the frontend archive and mounts it on the tested panel image; no manual file replacement is needed.
-- Node image: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), the verified x.21 installer pins `3.4.6-x.9-v62-rc1` for Linux amd64.
+- Node image: [ghcr.io/samur005/node-x](https://github.com/samur005/node-X/pkgs/container/node-x), the verified x.23 installer pins `3.4.6-x.9-v62-rc1` for Linux amd64.
 - Before an update the installer copies compose and `.env` to `/opt/remnawave/backup/update-<timestamp>/` and can roll back if the stack fails to come up.
 
 Panel, frontend and node code: [backend-X](https://github.com/samur005/backend-X), [frontend-X](https://github.com/samur005/frontend-X), [node-X](https://github.com/samur005/node-X). Upstream Remnawave docs: [docs.rw](https://docs.rw/).
