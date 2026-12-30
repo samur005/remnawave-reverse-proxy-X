@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc9-telegram"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc10-backup-ui"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,10 +16,10 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:caf6795339544899451ba7d42535a4a8acdd6236398db363402e2df86ad7c7b4"
-RWX_BACKEND_CONFIG="sha256:b7aff88b3ca80e36b80bb97dd835661359e8501ecb1ff376eae6778c33cbc17a"
-RWX_BACKEND_SHA="c0919d90be6a9b5379d8eb64c957b6fc3d1314a211a0f870b9f57120030de567"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc9-telegram/image-3.4.11-x.37-v63-rc9-telegram-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:7cdf157da1d3221250ef662aef952d307ce24b3e557454ef4039c16561d6bf99"
+RWX_BACKEND_CONFIG="sha256:38c08dad78c179c91a2e5e8d6d8e55c439d7a601b57f4b322f2e03c975afce3a"
+RWX_BACKEND_SHA="3802b995f6580ae4176bbf40a95730faa63ef636d1a86a3aac604a9f55466858"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc10-backup-ui/image-3.4.11-x.37-v63-rc10-backup-ui-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
