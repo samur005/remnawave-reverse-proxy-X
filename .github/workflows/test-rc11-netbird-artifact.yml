@@ -1,0 +1,146 @@
+name: RC11 exact NetBird amd64 artifact placement and rollback qualification
+on:
+  push:
+    branches: ['candidate/rc11-netbird-authenticated-e2e']
+    paths: ['.github/workflows/test-rc11-netbird-artifact.yml']
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Exact source and host syntax
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = eea11ed6dbf4e62b2dd062cfac8902318fc15df3
+          test "$(git diff --name-only eea11ed6dbf4e62b2dd062cfac8902318fc15df3 HEAD)" = "$(printf '%s\n' .github/workflows/test-rc11-netbird-artifact.yml qualification/netbird-api-ui/artifact-preflight.py | sort)"
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = ab4a1ac3c882c506124caefb0b0b3137063149ef
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_setup.py)" = 31dcd610d71353c3543b55d67fdab54e72b43bf7
+          test "$(git rev-parse HEAD:tests/ops_netbird_fixed_runtime_test.py)" = 958a0e749de71b4b81b56db2c1e3236d1c178f25
+          python3 -m py_compile src/modules/ops_netbird_fixed_runtime.py src/modules/ops_netbird_setup.py
+          test "$(uname -m)" = x86_64
+          python3 -m py_compile qualification/netbird-api-ui/artifact-preflight.py
+          python3 -m unittest discover -s tests -p '*netbird*_test.py'
+      - name: Isolated exact custom and stock build, install and runtime lifecycle
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/netbird-rwx-lifecycle"
+          mkdir "$root"
+          git -C "$root" init -q
+          git -C "$root" fetch --depth=1 https://github.com/netbirdio/netbird.git dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          git -C "$root" checkout --detach FETCH_HEAD
+          test "$(git -C "$root" rev-parse HEAD)" = dbbf6a730b75af45b6b62b0805b5ed6b14f14048
+          fixture="$RUNNER_TEMP/proof"
+          mkdir "$fixture"
+          git -C "$fixture" init -q
+          git -C "$fixture" fetch --depth=1 https://github.com/samur005/remnawave-reverse-proxy-X.git de34178ccbf2d2bf1420738bd5ec5b7d910680b9
+          git -C "$fixture" checkout --detach FETCH_HEAD
+          test "$(git -C "$fixture" rev-parse HEAD)" = de34178ccbf2d2bf1420738bd5ec5b7d910680b9
+          test "$(git -C "$fixture" rev-parse HEAD:qualification/netbird-custom-origin/apply.py)" = ba09ddefb5696971b2d1d8f5465cfe5c966c9e3a
+          python3 "$fixture/qualification/netbird-custom-origin/apply.py" "$root"
+          wrapper_fixture="$RUNNER_TEMP/rwx-stock-wrapper-fixture"
+          mkdir "$wrapper_fixture"
+          git -C "$wrapper_fixture" init -q
+          git -C "$wrapper_fixture" fetch --depth=1 https://github.com/samur005/remnawave-reverse-proxy-X.git 66880bd282de8a23cbbe1c17f97a66fc48316fd4
+          git -C "$wrapper_fixture" checkout --detach FETCH_HEAD
+          test "$(git -C "$wrapper_fixture" rev-parse HEAD)" = 66880bd282de8a23cbbe1c17f97a66fc48316fd4
+          test "$(git -C "$wrapper_fixture" rev-parse HEAD:qualification/netbird-fixed-runtime/lifecycle.sh)" = ad319b5c100406e04112cb102b96f9a678348546
+          harness="$wrapper_fixture/qualification/netbird-fixed-runtime/lifecycle.sh"
+          bash -n "$harness"
+          modules="$PWD/src/modules"
+          artifact_helper="$PWD/qualification/netbird-api-ui/artifact-preflight.py"
+          cd "$root"
+          go version
+          gofmt -w shared/rwxorigin client/grpc/dialer.go client/grpc/dialer_generic.go client/grpc/rwx_origin_lab_test.go shared/relay/client/dialer/ws/ws.go shared/relay/client/dialer/ws/rwx_origin_lab_test.go shared/relay/client/dialer/quic/quic.go client/internal/connect.go client/internal/engine.go
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1-rwx-lab" -o "$RUNNER_TEMP/rwx-netbird" ./client
+          CGO_ENABLED=0 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1-rwx-lab" -o "$RUNNER_TEMP/rwx-netbird-repro" ./client
+          CGO_ENABLED=1 go build -ldflags "-s -w -X github.com/netbirdio/netbird/version.version=0.86.1" -o "$RUNNER_TEMP/netbird-server" ./combined
+          echo "849016d34b85a1989fd3afcb26911b0ca8e6a54b08acd340f56458f61d619e86  $RUNNER_TEMP/rwx-netbird" | sha256sum -c
+          echo "849016d34b85a1989fd3afcb26911b0ca8e6a54b08acd340f56458f61d619e86  $RUNNER_TEMP/rwx-netbird-repro" | sha256sum -c
+          cmp "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/rwx-netbird-repro"
+          echo EXACT_REPRODUCIBLE_AMD64_BUILD_PASS
+          echo "55dd01d6caf38604c1be023c9fd77d35dff1fed354cd5107490944ff55ca62ca  $RUNNER_TEMP/netbird-server" | sha256sum -c
+          command -v tcpdump || { sudo apt-get update -qq; sudo apt-get install -y -qq tcpdump; }
+          deb="$RUNNER_TEMP/netbird.deb"
+          curl --proto '=https' --proto-redir '=https' -fLsS --max-time 60 https://pkgs.netbird.io/debian/pool/netbird_0.86.1_linux_amd64.deb -o "$deb"
+          echo "47dcf7ed896bcc85e1536a5313a87ac82411ad7ec95d5d33a46f61eff21c2e82  $deb" | sha256sum -c
+          sudo dpkg --install "$deb" >/dev/null
+          sudo systemctl stop netbird.service
+          # Run exact activation and rollback on scratch copy, no setup
+          # keys generated or enrollment path reachable.
+          python3 - "$harness" "$RUNNER_TEMP/rwx-wrapper-proof.sh" <<'PY'
+          import sys
+          from pathlib import Path
+          src=Path(sys.argv[1]).read_text()
+          boundary='flags=(--management-url "$origin"'
+          assert src.count(boundary)==1
+          src=src.split(boundary,1)[0]
+          start="    for peer in ('rwx-nb-p1','rwx-nb-p2'):\n"
+          end="elif op=='peers':\n"
+          assert src.count(start)==1 and src.count(end)==1
+          i=src.index(start); j=src.index(end,i)
+          src=src[:i]+src[j:]
+          old='install -d -m 700 "$fixture/artifacts"\ninstall -m700 "$client" "$fixture/artifacts/netbird"'
+          assert src.count(old)==1
+          src=src.replace(old,'python3 "$4" "$fixture" "$client" "$module"',1)
+          old="journalctl -u \"$ns.service\" --no-pager -n 20 | grep -E 'FIXED_RUNTIME|Failed|guard.py|Traceback|Error' || true"
+          assert src.count(old)==1
+          src=src.replace(old,"journalctl -u \"$ns.service\" --no-pager -n 20 | grep -q 'FIXED_RUNTIME_ACTUAL_TLS_AND_EGRESS_GUARD_PASS' && echo WRAPPER_TLS_EGRESS_GUARD_PASS || true",1)
+          old="print('MANAGER_START_DIAGNOSTIC',line[:350])"
+          assert src.count(old)==1
+          src=src.replace(old,"print('MANAGER_START_DIAGNOSTIC_PRESENT')",1)
+          assert 'trap cleanup EXIT' in src and 'runtime "$ns" activate' in src and 'runtime "$ns" join' not in src and 'setup-keys' not in src
+          src += r'''
+          ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("WRAPPER_PEERS_BEFORE_ROLLBACK",len(p))'
+          for ns in "$p1" "$p2"; do
+            test ! -e "$fixture/$ns/setup.key"
+            test -f "$fixture/$ns/owned/fixed/join-ready"
+            test ! -L "$fixture/$ns/owned/fixed/join-ready"
+            test "$(stat -c '%u:%a:%h' "$fixture/$ns/owned/fixed/join-ready")" = 0:600:1
+            test ! -e "$fixture/$ns/owned/fixed/join-attempted"
+            test ! -L "$fixture/$ns/owned/fixed/join-attempted"
+            echo "ACTUAL_FRESH_JOIN_SEALED_UNUSED_PASS $ns"
+            verify_peer_mounts "$ns" fixed
+            ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
+            ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/activated"
+            cmp "$fixture/$ns/before" "$fixture/$ns/activated"
+          done
+          for ns in "$p1" "$p2"; do
+            runtime "$ns" rollback
+            test ! -e "$fixture/$ns/owned/fixed"
+            verify_peer_mounts "$ns" stock
+            check_global_netbird
+            ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
+            ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/rolledback"
+            cmp "$fixture/$ns/before" "$fixture/$ns/rolledback"
+            echo "WRAPPER_STOCK_ROLLBACK_PASS $ns"
+          done
+          ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("WRAPPER_PEERS_AFTER_ROLLBACK",len(p))'
+          test "$(stat -c '%u:%a:%h' "$fixture/artifacts/netbird")" = 0:700:1
+          printf '%s  %s\n' 849016d34b85a1989fd3afcb26911b0ca8e6a54b08acd340f56458f61d619e86 "$fixture/artifacts/netbird" | sha256sum -c >/dev/null
+          echo ACTUAL_ARTIFACT_UNCHANGED_AFTER_ROLLBACK_PASS
+          echo ACTUAL_WRAPPER_ACTIVATION_ROLLBACK_NO_ENROLLMENT_PASS
+          exit 0
+          '''
+          Path(sys.argv[2]).write_text(src)
+          PY
+          bash -n "$RUNNER_TEMP/rwx-wrapper-proof.sh"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-wrapper-proof.sh" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" "$artifact_helper" | tee "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ACTUAL_STOCK_PACKAGE_BIND_LISTS_EMPTY_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'ACTUAL_FRESH_JOIN_SEALED_UNUSED_PASS rwx-nb-p1' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'ACTUAL_FRESH_JOIN_SEALED_UNUSED_PASS rwx-nb-p2' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'WRAPPER_STOCK_ROLLBACK_PASS rwx-nb-p1' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'WRAPPER_STOCK_ROLLBACK_PASS rwx-nb-p2' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'WRAPPER_PEERS_BEFORE_ROLLBACK 0' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'WRAPPER_PEERS_AFTER_ROLLBACK 0' "$RUNNER_TEMP/rwx-runtime.log"
+          for label in absent bad-hash symlink hardlink broad-mode parent-mode wrong-owner; do grep -Fx "ARTIFACT_PREFLIGHT_REJECT_PASS $label" "$RUNNER_TEMP/rwx-runtime.log"; done
+          grep -Fx ARTIFACT_PINNED_AMD64_ELF_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ARTIFACT_ATOMIC_NO_OVERWRITE_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ARTIFACT_EXACT_LOCAL_PLACEMENT_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ACTUAL_ARTIFACT_UNCHANGED_AFTER_ROLLBACK_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx ACTUAL_WRAPPER_ACTIVATION_ROLLBACK_NO_ENROLLMENT_PASS "$RUNNER_TEMP/rwx-runtime.log"
