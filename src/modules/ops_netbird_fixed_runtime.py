@@ -126,6 +126,17 @@ timeout 10 "$stock" --daemon-addr "$socket" status --json | python3 -c 'import j
 '''
 
 
+
+def _stock_bindings_empty():
+    # The supported stock unit does not define bind mounts. Effective inherited
+    # bindings could alias the private destinations; never clear or override them.
+    # Require successful, exact property output, including the empty assignment.
+    return '''stock_bind_paths=$(systemctl show "$service" --all --no-pager -p BindPaths) || exit 4
+[ "$stock_bind_paths" = BindPaths= ] || exit 4
+stock_readonly_bind_paths=$(systemctl show "$service" --all --no-pager -p BindReadOnlyPaths) || exit 4
+[ "$stock_readonly_bind_paths" = BindReadOnlyPaths= ] || exit 4
+'''
+
 def _clean_slot():
     return '''[ ! -e "$fixed" ] && [ ! -L "$fixed" ]
 [ ! -e "$dropdir" ] && [ ! -L "$dropdir" ]
@@ -135,7 +146,7 @@ def _clean_slot():
 
 def preflight_script(origin,pin,operation,paths=DEFAULT,installed=False):
     _validate(paths,origin,pin,operation)
-    return _variables(paths,operation)+_artifact_check()+_clean_slot()+(_stock_disconnected() if installed else '')+"printf 'FIXED_RUNTIME_PREFLIGHT_OK\\n'\n"
+    return _variables(paths,operation)+_artifact_check()+_clean_slot()+(_stock_disconnected()+_stock_bindings_empty() if installed else '')+"printf 'FIXED_RUNTIME_PREFLIGHT_OK\\n'\n"
 
 
 GUARD = r"""#!/usr/bin/python3
@@ -354,7 +365,7 @@ def activation_script(origin,pin,operation,paths=DEFAULT):
     unit=render_unit(origin,pin,operation,paths)
     # Roll back ordinary activation failures only when exact owned files can
     # be proved. Interrupt/recovery remains read-only if ownership is uncertain.
-    return _variables(paths,operation)+_artifact_check()+_stock_disconnected()+_clean_slot()+f'''created=0
+    return _variables(paths,operation)+_artifact_check()+_stock_disconnected()+_clean_slot()+_stock_bindings_empty()+f'''created=0
 complete=0
 undo() {{
   rc=$?

@@ -100,6 +100,46 @@ class FixedFreshJoinTests(unittest.TestCase):
         self.assertNotEqual(self.recover('GUARD','GUARD')[0],0)
         self.assertNotEqual(self.recover('GUARD',down_ok=False)[0],0)
 
+    def binding_probe(self, writable, readonly, failing=''):
+        script='set -eu\nservice=synthetic.service\n'
+        script+='systemctl() {\n  case "$*" in\n'
+        script+='    "show synthetic.service --all --no-pager -p BindPaths") printf "%s\\n" '+shlex.quote(writable)+'; return '+('3' if failing=='BindPaths' else '0')+' ;;\n'
+        script+='    "show synthetic.service --all --no-pager -p BindReadOnlyPaths") printf "%s\\n" '+shlex.quote(readonly)+'; return '+('3' if failing=='BindReadOnlyPaths' else '0')+' ;;\n'
+        script+='    *) return 8 ;;\n  esac\n}\n'
+        script+=rt._stock_bindings_empty()+'\nprintf "WOULD_MUTATE\\n"\n'
+        return subprocess.run(['/bin/sh','-s'],input=script,text=True,capture_output=True)
+
+    def test_inherited_binding_or_query_error_refuses_before_mutation(self):
+        r=self.binding_probe('BindPaths=','BindReadOnlyPaths=')
+        self.assertEqual((r.returncode,r.stdout.strip()),(0,'WOULD_MUTATE'))
+        for writable,readonly,failing in (
+            ('BindPaths=/synthetic/stock:/etc/netbird','BindReadOnlyPaths=',''),
+            ('BindPaths=','BindReadOnlyPaths=/synthetic/read:/var/lib/netbird',''),
+            ('BindPaths=/synthetic/unrelated:/synthetic/target','BindReadOnlyPaths=',''),
+            ('','BindReadOnlyPaths=',''),
+            ('BindPaths=','',''),
+            ('BindPaths=','BindReadOnlyPaths=','BindPaths'),
+            ('BindPaths=','BindReadOnlyPaths=','BindReadOnlyPaths'),
+            ('BindPaths=\nUnexpected=value','BindReadOnlyPaths=',''),
+        ):
+            with self.subTest(writable=writable,readonly=readonly,failing=failing):
+                r=self.binding_probe(writable,readonly,failing)
+                self.assertEqual((r.returncode,r.stdout),(4,''))
+
+    def test_binding_guard_preflight_activation_and_no_reset(self):
+        guard=rt._stock_bindings_empty()
+        before=rt.preflight_script(ORIGIN,PIN,OP,installed=True)
+        absent=rt.preflight_script(ORIGIN,PIN,OP,installed=False)
+        activation=rt.activation_script(ORIGIN,PIN,OP)
+        self.assertIn(guard,before)
+        self.assertNotIn(guard,absent)
+        self.assertIn(guard,activation)
+        self.assertLess(activation.index(guard),activation.index('mkdir -m700 -- "$fixed"'))
+        unit=rt.render_unit(ORIGIN,PIN,OP)
+        self.assertNotIn('\nBindPaths=\n',unit)
+        self.assertNotIn('\nBindReadOnlyPaths=\n',unit)
+        self.assertIn('/proc/$pid/root/etc/netbird',activation)
+
     def test_rendered_scripts_and_guard_preservation(self):
         act=rt.activation_script(ORIGIN,PIN,OP)
         join=rt.join_script(ORIGIN,PIN,OP,KEY,'rwx-fixture')
