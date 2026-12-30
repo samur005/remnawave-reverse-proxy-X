@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc10-backup-ui"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc11-panel-ip"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,10 +16,10 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:7cdf157da1d3221250ef662aef952d307ce24b3e557454ef4039c16561d6bf99"
-RWX_BACKEND_CONFIG="sha256:38c08dad78c179c91a2e5e8d6d8e55c439d7a601b57f4b322f2e03c975afce3a"
-RWX_BACKEND_SHA="3802b995f6580ae4176bbf40a95730faa63ef636d1a86a3aac604a9f55466858"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc10-backup-ui/image-3.4.11-x.37-v63-rc10-backup-ui-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:69d9dc75d197259d18aa6858f84e315e9d861f02b4e289c1662d6c640977dd8b"
+RWX_BACKEND_CONFIG="sha256:e7cd90e48ba1b4c874694d11896f55363eca6b574c11b982c7c5636115b1122d"
+RWX_BACKEND_SHA="cb98964f8a01cd11cd40c4059d6e52e3e743fbf7235db883deabd06c205ab766"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc11-panel-ip/image-3.4.11-x.37-v63-rc11-panel-ip-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
