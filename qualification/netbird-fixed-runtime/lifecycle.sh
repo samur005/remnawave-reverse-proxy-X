@@ -289,6 +289,88 @@ for ip in ('127.0.0.2',gw):
         except OSError:pass
 with open(marker,'a') as f:f.write('GUARD_PASS\n')
 PY
+# The installed default stock unit has no systemd bind list. The test
+# simulates that contract without allowing stock peers to see the runner's
+# NetBird paths: each stock ExecStart creates its own private mount namespace.
+# The fixed drop-in replaces this ExecStart and installs only its own binds.
+official_writable=$(systemctl show netbird.service --all --no-pager -p BindPaths)
+official_readonly=$(systemctl show netbird.service --all --no-pager -p BindReadOnlyPaths)
+[ "$official_writable" = BindPaths= ] || exit 1
+[ "$official_readonly" = BindReadOnlyPaths= ] || exit 1
+echo ACTUAL_STOCK_PACKAGE_BIND_LISTS_EMPTY_PASS
+cat > "$fixture/stock-run.sh" <<'STOCK'
+#!/bin/bash
+set -euo pipefail
+p="$1"
+[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]
+for src in "$p/etc" "$p/state" "$p/logs"; do
+  [ -d "$src" ] && [ ! -L "$src" ] && [ "$(stat -c '%u:%a' "$src")" = 0:700 ] || exit 1
+done
+for dest in /etc/netbird /var/lib/netbird /var/log/netbird; do
+  [ -d "$dest" ] && [ ! -L "$dest" ] || exit 1
+done
+mount --bind "$p/etc" /etc/netbird
+mount --bind "$p/state" /var/lib/netbird
+mount --bind "$p/logs" /var/log/netbird
+same_mount() {
+  local left right
+  left=$(stat -Lc '%d:%i' "$1") && right=$(stat -Lc '%d:%i' "$2") && [ "$left" = "$right" ]
+}
+same_mount "$p/etc" /etc/netbird
+same_mount "$p/state" /var/lib/netbird
+same_mount "$p/logs" /var/log/netbird
+exec /usr/bin/netbird --daemon-addr "unix://$p/run/netbird.sock" --log-file "$p/logs/client.log" service run --config "$p/etc/config.json"
+STOCK
+chmod 700 "$fixture/stock-run.sh"
+verify_peer_mounts() {
+  local ns="$1" kind="$2" base wanted pid left right src dest pair
+  case "$kind" in
+    stock)
+      base="$fixture/$ns"; wanted=/usr/bin/netbird
+      left=$(systemctl show "$ns.service" --all --no-pager -p BindPaths) || return 1
+      right=$(systemctl show "$ns.service" --all --no-pager -p BindReadOnlyPaths) || return 1
+      [ "$left" = BindPaths= ] && [ "$right" = BindReadOnlyPaths= ] || return 1
+      ;;
+    fixed) base="$fixture/$ns/owned/fixed"; wanted="$base/netbird" ;;
+    *) return 1 ;;
+  esac
+  pid=$(systemctl show "$ns.service" -p MainPID --value) || return 1
+  case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+  [ "$(readlink "/proc/$pid/exe")" = "$wanted" ] || return 1
+  for pair in 'etc:/etc/netbird' 'state:/var/lib/netbird' 'logs:/var/log/netbird'; do
+    src="$base/${pair%%:*}"; dest="${pair#*:}"
+    left=$(stat -Lc '%d:%i' "$src") || return 1
+    right=$(stat -Lc '%d:%i' "/proc/$pid/root$dest") || return 1
+    [ "$left" = "$right" ] || return 1
+  done
+  [ "$(systemctl show "$ns.service" -p MainPID --value)" = "$pid" ] || return 1
+  printf 'ACTUAL_PEER_PRIVATE_MOUNT_EQUALITY_PASS %s %s\n' "$ns" "$kind"
+}
+# The runner's actual package service is stopped. Neither synthetic stock
+# peers nor the fixed peers may modify its profile or log directories.
+cat > "$fixture/global-netbird-hash.py" <<'GLOBAL'
+import hashlib,stat
+from pathlib import Path
+for name in ('/etc/netbird','/var/lib/netbird','/var/log/netbird'):
+    base=Path(name);h=hashlib.sha256()
+    for path in sorted(base.rglob('*')):
+        st=path.lstat()
+        rel=str(path.relative_to(base)).encode()
+        h.update(len(rel).to_bytes(4,'big')+rel+st.st_mode.to_bytes(4,'big'))
+        if stat.S_ISREG(st.st_mode):
+            with path.open('rb') as f:
+                for block in iter(lambda:f.read(65536),b''):
+                    h.update(block)
+        elif stat.S_ISLNK(st.st_mode):
+            h.update(str(path.readlink()).encode())
+    print(h.hexdigest())
+GLOBAL
+python3 "$fixture/global-netbird-hash.py" > "$fixture/global-netbird-before"
+check_global_netbird() {
+  python3 "$fixture/global-netbird-hash.py" > "$fixture/global-netbird-after" || return 1
+  cmp "$fixture/global-netbird-before" "$fixture/global-netbird-after" || return 1
+  echo ACTUAL_GLOBAL_NETBIRD_STATE_UNCHANGED_PASS
+}
 daemon_start() {
   ns="$1"; dir="$fixture/$ns"
   install -d -m700 "$dir/owned"
@@ -300,14 +382,16 @@ Description=Disposable isolated stock NetBird peer
 [Service]
 Type=simple
 NetworkNamespacePath=/run/netns/$ns
-BindPaths=$dir/etc:/etc/netbird $dir/state:/var/lib/netbird $dir/logs:/var/log/netbird
-ExecStart=/usr/bin/netbird --daemon-addr unix://$dir/run/netbird.sock --log-file $dir/logs/client.log service run --config $dir/etc/config.json
+ExecStart=/usr/bin/unshare --mount --propagation private -- $fixture/stock-run.sh $dir
 EOF
-  systemctl daemon-reload
-  systemctl start "$ns.service"
+  systemctl daemon-reload || return 1
+  systemctl start "$ns.service" || return 1
   for _ in $(seq 1 30);do [ -S "$dir/run/netbird.sock" ] && break; sleep 1;done
-  runtime "$ns" preflight
+  runtime "$ns" preflight || return 1
+  verify_peer_mounts "$ns" stock || return 1
   runtime "$ns" activate || { systemctl show "$ns.service" -p Result -p ActiveState; journalctl -u "$ns.service" --no-pager -n 20 | grep -E 'FIXED_RUNTIME|Failed|guard.py|Traceback|Error' || true; return 1; }
+  verify_peer_mounts "$ns" fixed || return 1
+  check_global_netbird || return 1
 }
 # Canonical route hash mirrors the stable installer: only wt0-owned non-default
 # routes ignored. Each namespace's resolver bytes also hashed.
@@ -484,6 +568,8 @@ for f in "$fixture/m1.events" "$fixture/m2.events" "$fixture/$p1/loop.events" "$
 for ns in "$p1" "$p2";do
   runtime "$ns" rollback
   test ! -e "$fixture/$ns/owned/fixed"
+  verify_peer_mounts "$ns" stock
+  check_global_netbird
   ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/rollback"
   cmp "$fixture/$ns/before" "$fixture/$ns/rollback"
   ! ip -n "$ns" -4 addr show dev wt0 >/dev/null 2>&1
