@@ -1,0 +1,23 @@
+name: RC11 artifact negative preflight only
+on:
+  push:
+    branches: ['candidate/rc11-netbird-negative-preflight-lab']
+    paths: ['.github/workflows/test-rc11-netbird-negative-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  negative:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Confirm exact RC11 module and only test changes
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = ab4a1ac3c882c506124caefb0b0b3137063149ef
+          test "$(git diff --name-only 9a7439d1d1b0886f97643573a134e3ffc546e7d0 HEAD)" = "$(printf '%s\n' .github/workflows/test-rc11-netbird-negative-preflight.yml tests/ops_netbird_artifact_negative_test.py | sort)"
+      - name: Negative-only preflight (no client artifact or enrollment)
+        run: sudo python3 tests/ops_netbird_artifact_negative_test.py -v
