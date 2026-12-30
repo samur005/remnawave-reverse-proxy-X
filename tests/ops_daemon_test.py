@@ -34,7 +34,12 @@ class TestDaemon(unittest.TestCase):
         self.assertTrue(c.ACTIONS <= set(supported))
         self.assertTrue(c.ACTIONS <= d.ASYNC)
         self.assertTrue(all(d.DELEGATES[a] is c.dispatch_registered for a in c.ACTIONS))
-        self.assertFalse(any(a.startswith("tunnels.management.") for a in supported))
+        import ops_management_tunnel as m
+        self.assertEqual({a for a in supported if a.startswith("tunnels.management.")}, m.SUPPORTED)
+        self.assertTrue(m.MUTATING <= d.MUTATE)
+        self.assertFalse(m.RUNTIME_WRITER_FENCE_QUALIFIED)
+        self.assertFalse(m.AUTO_FAILOVER_ENABLED)
+        self.assertFalse(self.ops.submit("tunnels.management.shell", {}, True)["ok"])
         for action in ("tunnels.cascade.apply","tunnels.cascade.recover"):
             self.assertIn(action,d.MUTATE)
             self.assertFalse(self.ops.submit(action, {})["ok"])
@@ -62,7 +67,12 @@ class TestDaemon(unittest.TestCase):
         self.assertTrue(r.ACTIONS <= set(supported))
         self.assertTrue(c.ACTIONS <= d.ASYNC)
         self.assertTrue(all(d.DELEGATES[a] is c.dispatch_registered for a in c.ACTIONS))
-        self.assertFalse(any(a.startswith("tunnels.management.") for a in supported))
+        import ops_management_tunnel as m
+        self.assertEqual({a for a in supported if a.startswith("tunnels.management.")}, m.SUPPORTED)
+        self.assertTrue(m.MUTATING <= d.MUTATE)
+        self.assertFalse(m.RUNTIME_WRITER_FENCE_QUALIFIED)
+        self.assertFalse(m.AUTO_FAILOVER_ENABLED)
+        self.assertFalse(self.ops.submit("tunnels.management.shell", {}, True)["ok"])
         self.assertTrue({"tunnels.direct.apply","tunnels.direct.recover"} <= d.MUTATE)
         self.assertFalse(self.ops.submit("tunnels.direct.shell",{},True)["ok"])
         with self.assertRaises(ValueError):

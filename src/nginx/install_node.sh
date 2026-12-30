@@ -164,7 +164,8 @@ server {
 }
 EOL
 
-    ufw allow from $PANEL_IP to any port 2222 > /dev/null 2>&1
+    ufw allow in on lo to any port 2222 proto tcp comment rn-api-lo > /dev/null 2>&1
+    ufw allow from $PANEL_IP to any port 2222 proto tcp comment rn-api-panel > /dev/null 2>&1
     open_qwdtt_client_ports
     open_awg_client_ports
     open_x_sidecar_ports

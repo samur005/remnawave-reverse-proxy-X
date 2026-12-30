@@ -23,6 +23,7 @@ import ops_netbird_setup
 import ops_bridge
 import ops_reverse_cascade
 import ops_direct_cascade
+import ops_management_tunnel
 import ops_ssh_enrollment
 import ops_node_install
 import ops_warp
@@ -49,10 +50,11 @@ MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_netbird_setup, o
 DELEGATES = {action: module.dispatch for module in MODULES for action in module.SUPPORTED if action != "components.autoheal"}
 DELEGATES.update({action: ops_reverse_cascade.dispatch_registered for action in ops_reverse_cascade.SUPPORTED})
 DELEGATES.update({action: ops_direct_cascade.dispatch_registered for action in ops_direct_cascade.SUPPORTED})
+DELEGATES.update({action: ops_management_tunnel.dispatch_registered for action in ops_management_tunnel.SUPPORTED})
 DELEGATES.update({action: ops_certificates.dispatch_registered for action in ops_certificates.SUPPORTED})
 CONTROL = {"capabilities", "automation.status", "automation.update", "job.status"}
 SUPPORTED = set(DELEGATES) | CONTROL
-MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_netbird_setup.MUTATING | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | {"tunnels.cascade.apply", "tunnels.cascade.recover", "tunnels.direct.apply", "tunnels.direct.recover", "certificates.apply", "certificates.recover"}
+MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_netbird_setup.MUTATING | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | ops_management_tunnel.MUTATING | {"tunnels.cascade.apply", "tunnels.cascade.recover", "tunnels.direct.apply", "tunnels.direct.recover", "certificates.apply", "certificates.recover"}
 ASYNC = set(DELEGATES)
 TASK_RESULT_KEYS = {"status", "installed", "healthy", "checkedAt", "total", "available", "unavailable", "unknown", "updateAvailable", "installedVersion", "remoteVersion", "internetReachability", "pgRestoreList"}
 def iso(ts=None):

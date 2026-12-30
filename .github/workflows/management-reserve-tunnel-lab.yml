@@ -1,0 +1,94 @@
+name: Management Reserve SSH Tunnel Lab
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/node_firewall.sh'
+      - 'src/modules/ops_management_tunnel.py'
+      - 'src/modules/ops_daemon.py'
+      - 'src/modules/ops_node_install.py'
+      - 'src/nginx/install_node.sh'
+      - 'src/modules/add_node.sh'
+      - 'tests/node_firewall_test.sh'
+      - 'tests/ops_management_tunnel_test.py'
+      - 'tests/management_reserve_docker_lab.py'
+      - '.github/workflows/management-reserve-tunnel-lab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-synthetic-docker-lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Run unit and local TLS/SOCKS5h tests
+        run: |
+          set -euo pipefail
+          bash tests/node_firewall_test.sh
+          python3 tests/ops_daemon_test.py
+          python3 tests/ops_node_install_test.py
+          python3 tests/ops_management_tunnel_test.py
+
+      - name: Run synthetic Docker node lab (real sshd + iptables + mTLS)
+        run: |
+          set -euo pipefail
+          WORK=$(mktemp -d)
+          trap 'docker rm -f rwx-synth-node >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
+
+          ssh-keygen -t ed25519 -N "" -f "$WORK/id_ed25519" >/dev/null
+          openssl req -x509 -newkey rsa:2048 -keyout "$WORK/node.key" -out "$WORK/node.crt" \
+            -days 1 -nodes -subj "/CN=rwx-synth-node" >/dev/null 2>&1
+
+          cat > "$WORK/mtls_server.py" <<'PY'
+          import http.server, ssl
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  self.send_response(403)
+                  self.end_headers()
+                  self.wfile.write(b"mTLS client certificate required")
+              def log_message(self, *args): pass
+          srv = http.server.ThreadingHTTPServer(("0.0.0.0", 2222), H)
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain("/lab/node.crt", "/lab/node.key")
+          srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+          srv.serve_forever()
+          PY
+
+          docker run -d --name rwx-synth-node --cap-add=NET_ADMIN \
+            -v "$WORK:/lab:ro" ubuntu:24.04 sleep infinity >/dev/null
+
+          NODE_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' rwx-synth-node)
+          PANEL_IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' rwx-synth-node)
+
+          docker exec rwx-synth-node bash -euxc "
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq openssh-server iptables python3 >/dev/null
+            mkdir -p /run/sshd /root/.ssh
+            chmod 700 /root/.ssh
+            cp /lab/id_ed25519.pub /root/.ssh/authorized_keys
+            chmod 600 /root/.ssh/authorized_keys
+            sed -i 's/^#*AllowTcpForwarding.*/AllowTcpForwarding yes/' /etc/ssh/sshd_config
+            echo 'AllowTcpForwarding yes' >> /etc/ssh/sshd_config
+            /usr/sbin/sshd
+            nohup python3 /lab/mtls_server.py >/tmp/mtls.log 2>&1 &
+            sleep 1
+            iptables -A INPUT -s 94.232.42.146/32 -p tcp --dport 2222 -m comment --comment rn-api -j ACCEPT
+            iptables -A INPUT ! -s $PANEL_IP/32 -p tcp --dport 2222 -m comment --comment rn-api -j DROP
+          "
+
+          ssh-keyscan -H "$NODE_IP" > "$WORK/known_hosts" 2>/dev/null
+
+          LAB_NODE_IP="$NODE_IP" \
+          LAB_NODE_PORT=2222 \
+          LAB_SSH_PORT=22 \
+          LAB_PANEL_IP="$PANEL_IP" \
+          LAB_SSH_KEY="$WORK/id_ed25519" \
+          LAB_KNOWN_HOSTS="$WORK/known_hosts" \
+          python3 tests/management_reserve_docker_lab.py
