@@ -41,7 +41,7 @@ if [ -e "$state/restore/active.json" ] || [ -L "$state/restore/active.json" ]; t
     }
 fi
 install -d -m 700 "$target"
-for file in ops_daemon.py ops_components.py ops_certificates.py ops_backup_checker.py ops_netbird.py ops_netbird_setup.py ops_bridge.py ops_reverse_cascade.py ops_direct_cascade.py ops_ssh_enrollment.py ops_node_install.py ops_warp.py ops_warp_remote.py ops_subscription_rules.py ops_subscription_presets.py ops_subscription_page.py ops_subscription_themes.py ops_telegram_backup.py ops_backup_restore.py ops_restore_live.py ops_restore_entry.py ops_restore_ingress.py ops_restore_postgres.py ops_restore_cache.py ops_restore_coordinator.py ops_restore_transaction.py ops_restore_cache_snapshot.py ops_restore_stock_adapter.py ops_restore_cache_migration_plan.py ops_restore_seed_guard.py; do
+for file in ops_daemon.py ops_components.py ops_certificates.py ops_backup_checker.py ops_netbird.py ops_netbird_setup.py ops_netbird_fixed_runtime.py ops_bridge.py ops_reverse_cascade.py ops_direct_cascade.py ops_ssh_enrollment.py ops_node_install.py ops_warp.py ops_warp_remote.py ops_subscription_rules.py ops_subscription_presets.py ops_subscription_page.py ops_subscription_themes.py ops_telegram_backup.py ops_backup_restore.py ops_restore_live.py ops_restore_entry.py ops_restore_ingress.py ops_restore_postgres.py ops_restore_cache.py ops_restore_coordinator.py ops_restore_transaction.py ops_restore_cache_snapshot.py ops_restore_stock_adapter.py ops_restore_cache_migration_plan.py ops_restore_seed_guard.py; do
     test -s "$here/$file"
     python3 -m py_compile "$here/$file"
     install -m 600 "$here/$file" "$target/$file.new"
@@ -49,7 +49,7 @@ done
 test -s "$here/ops_orion_index.html"
 [ "$(sha256sum "$here/ops_orion_index.html" | cut -d' ' -f1)" = "131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029" ]
 install -m 600 "$here/ops_orion_index.html" "$target/ops_orion_index.html.new"
-for file in ops_daemon.py ops_components.py ops_certificates.py ops_backup_checker.py ops_netbird.py ops_netbird_setup.py ops_bridge.py ops_reverse_cascade.py ops_direct_cascade.py ops_ssh_enrollment.py ops_node_install.py ops_warp.py ops_warp_remote.py ops_subscription_rules.py ops_subscription_presets.py ops_subscription_page.py ops_subscription_themes.py ops_telegram_backup.py ops_backup_restore.py ops_restore_live.py ops_restore_entry.py ops_restore_ingress.py ops_restore_postgres.py ops_restore_cache.py ops_restore_coordinator.py ops_restore_transaction.py ops_restore_cache_snapshot.py ops_restore_stock_adapter.py ops_restore_cache_migration_plan.py ops_restore_seed_guard.py; do
+for file in ops_daemon.py ops_components.py ops_certificates.py ops_backup_checker.py ops_netbird.py ops_netbird_setup.py ops_netbird_fixed_runtime.py ops_bridge.py ops_reverse_cascade.py ops_direct_cascade.py ops_ssh_enrollment.py ops_node_install.py ops_warp.py ops_warp_remote.py ops_subscription_rules.py ops_subscription_presets.py ops_subscription_page.py ops_subscription_themes.py ops_telegram_backup.py ops_backup_restore.py ops_restore_live.py ops_restore_entry.py ops_restore_ingress.py ops_restore_postgres.py ops_restore_cache.py ops_restore_coordinator.py ops_restore_transaction.py ops_restore_cache_snapshot.py ops_restore_stock_adapter.py ops_restore_cache_migration_plan.py ops_restore_seed_guard.py; do
     mv -f "$target/$file.new" "$target/$file"
 done
 mv -f "$target/ops_orion_index.html.new" "$target/ops_orion_index.html"
