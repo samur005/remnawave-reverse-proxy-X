@@ -1,4 +1,4 @@
-name: NetBird side-by-side fixed runtime isolated qualification
+name: NetBird fixed runtime pre-registration Status diagnostic
 on:
   push:
     branches: ['candidate/v64-netbird-fixed-runtime']
@@ -52,6 +52,101 @@ jobs:
           echo "47dcf7ed896bcc85e1536a5313a87ac82411ad7ec95d5d33a46f61eff21c2e82  $deb" | sha256sum -c
           sudo dpkg --install "$deb" >/dev/null
           sudo systemctl stop netbird.service
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$harness" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" | tee "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_FIXED_RUNTIME_ROLLBACK_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          # Read-only pre-registration probe, compiled separately from the verified binaries.
+          mkdir client/rwxstatusprobe
+          cat > client/rwxstatusprobe/main.go <<'GO'
+          package main
+          import (
+            "context"
+            "fmt"
+            "os"
+            "strings"
+            "time"
+            "github.com/netbirdio/netbird/client/cmd"
+            "github.com/netbirdio/netbird/client/proto"
+            gstatus "google.golang.org/grpc/status"
+          )
+          const requiredFlags = "fixed origin mode requires force relay, disabled DNS/routes and remote jobs"
+          func classify(s string) string {
+            switch {
+            case s == "": return "NONE"
+            case strings.Contains(s, requiredFlags): return "GUARD_REQUIRED_FLAGS"
+            case strings.Contains(s, "fixed origin missing or invalid"): return "GUARD_ORIGIN_INVALID"
+            case strings.Contains(s, "unapproved or insecure control endpoint"): return "GUARD_CONTROL_ENDPOINT"
+            case strings.Contains(s, "unapproved control dial"): return "GUARD_DIAL"
+            default: return "OTHER"
+            }
+          }
+          func main() {
+            if len(os.Args) != 2 || !strings.HasPrefix(os.Args[1], "unix://") { os.Exit(2) }
+            ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+            conn, err := cmd.DialClientGRPCServer(ctx, os.Args[1])
+            cancel()
+            fmt.Printf("PROBE_DIAL_CODE %s\n", gstatus.Code(err))
+            if err != nil { os.Exit(1) }
+            defer conn.Close()
+            c := proto.NewDaemonServiceClient(conn)
+            for _, wait := range []bool{false,true} {
+              req := &proto.StatusRequest{GetFullPeerStatus:true}
+              if wait { req.WaitForReady = &wait }
+              ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+              out, err := c.Status(ctx, req)
+              cancel()
+              klass := "NONE"
+              if err != nil { klass=classify(gstatus.Convert(err).Message()) }
+              fmt.Printf("PROBE_STATUS wait=%t code=%s error_class=%s\n", wait, gstatus.Code(err), klass)
+              if err == nil && out.GetFullStatus()!=nil {
+                m := out.GetFullStatus().GetManagementState()
+                fmt.Printf("PROBE_MANAGEMENT wait=%t connected=%t error_class=%s\n", wait, m.GetConnected(), classify(m.GetError()))
+              }
+            }
+            ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
+            cfg, err := c.GetConfig(ctx, &proto.GetConfigRequest{})
+            cancel()
+            fmt.Printf("PROBE_CONFIG_CODE %s\n", gstatus.Code(err))
+            if err == nil {
+              fmt.Printf("PROBE_CONFIG force_relay_profile=%t disable_dns=%t disable_client_routes=%t disable_server_routes=%t remote_jobs_allowed=%t disable_auto_connect=%t\n", cfg.GetForceRelay(), cfg.GetDisableDns(), cfg.GetDisableClientRoutes(), cfg.GetDisableServerRoutes(), cfg.GetRemoteJobsAllowed(), cfg.GetDisableAutoConnect())
+            }
+          }
+          GO
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/rwx-status-probe" ./client/rwxstatusprobe
+          # Never run the join portion: stop the copy just after guarded
+          # activations. Omit even synthetic setup-key creation. Preserve trap.
+          python3 - "$harness" "$RUNNER_TEMP/rwx-status-only.sh" <<'PY'
+          import sys
+          from pathlib import Path
+          src=Path(sys.argv[1]).read_text()
+          boundary='flags=(--management-url "$origin"'
+          assert src.count(boundary)==1
+          src=src.split(boundary,1)[0]
+          start="    for peer in ('rwx-nb-p1','rwx-nb-p2'):\n"
+          end="elif op=='peers':\n"
+          assert src.count(start)==1 and src.count(end)==1
+          i=src.index(start); j=src.index(end,i)
+          src=src[:i]+src[j:]
+          assert 'trap cleanup EXIT' in src and 'runtime "$ns" activate' in src
+          src += r'''
+          probe="$4"
+          test -x "$probe"
+          ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("DIAG_PEERS_BEFORE",len(p))'
+          for ns in "$p1" "$p2"; do
+            echo "DIAG_PEER $ns"
+            test ! -e "$fixture/$ns/setup.key"
+            timeout 25 env -i HOME="$fixture/$ns/owned/fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$probe" "unix://$fixture/$ns/run/netbird.sock" 2>/dev/null
+            ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
+            ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/diagnostic"
+            cmp "$fixture/$ns/before" "$fixture/$ns/diagnostic"
+            echo "DIAG_ROUTES_DNS_UNCHANGED $ns"
+          done
+          ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("DIAG_PEERS_AFTER",len(p))'
+          echo PRE_REGISTRATION_STATUS_DIAGNOSTIC_COMPLETE
+          exit 0
+          '''
+          assert 'runtime "$ns" join' not in src and 'setup-keys' not in src
+          Path(sys.argv[2]).write_text(src)
+          PY
+          bash -n "$RUNNER_TEMP/rwx-status-only.sh"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-status-only.sh" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" "$RUNNER_TEMP/rwx-status-probe" | tee "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx PRE_REGISTRATION_STATUS_DIAGNOSTIC_COMPLETE "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'DIAG_PEERS_BEFORE 0' "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'DIAG_PEERS_AFTER 0' "$RUNNER_TEMP/rwx-runtime.log"
