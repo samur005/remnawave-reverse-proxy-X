@@ -25,7 +25,9 @@ PROVENANCE = (
     "Transport proof run: 52756797896\n"
     "Synthetic lifecycle proof run: 52759758980\n"
     f"Binary SHA256: {EXPECTED_BINARY}\n"
-).encode()
+).encode().replace(b"\n", b"\\n")
+# The immutable published package uses a literal backslash-n separator:
+# its packaging workflow's printf format is %s\\n, not %s\n.
 EXPECTED = {"netbird-fixed-origin-proof", "PROVENANCE.txt"}
 
 
