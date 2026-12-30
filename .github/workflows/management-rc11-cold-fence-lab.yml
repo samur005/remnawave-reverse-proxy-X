@@ -1,0 +1,32 @@
+name: Actual RC11 isolated cold-fleet writer exclusion lab
+on:
+  push:
+    branches: [candidate/management-reserve-rc11-cold-fence-lab]
+    paths: ['.github/workflows/management-rc11-cold-fence-lab.yml', 'experiments/management_reserve/cold_fence_lab.py', 'experiments/management_reserve/cold_fence_fixture.sh']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/management-reserve-rc11-cold-fence-lab'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify test-only scope and actual isolated cold writer exclusion
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=cb0572e0f330e6dbbf0319581413de791c9a3c62
+          git merge-base --is-ancestor "$base" HEAD
+          if git diff --name-only "$base" HEAD | grep -vE '^(experiments/management_reserve/cold_fence_lab\.py|experiments/management_reserve/cold_fence_fixture\.sh|\.github/workflows/management-rc11-cold-fence-lab\.yml)$'; then exit 1; fi
+          python3 -m py_compile experiments/management_reserve/cold_fence_lab.py
+          bash -n experiments/management_reserve/cold_fence_fixture.sh
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash experiments/management_reserve/cold_fence_fixture.sh | tee "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
+          grep -Fx ACTUAL_UNKNOWN_DB_AND_VALKEY_RUNTIME_CLIENTS_REFUSED "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
+          grep -Fx ACTUAL_OLD_RUNTIME_CREDENTIALS_BLOCKED "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
+          grep -Fx RESTART_REVALIDATION_AND_TAMPER_REFUSAL_OK "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
+          grep -Fx ACTUAL_BACKEND_COLD_WINDOW_REOPEN_AND_SUBSCRIBER_PRESERVED "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
+          grep -Fx COLD_FLEET_LAB_ONLY_NO_AUTOMATIC_FALLBACK_AUTHORITY "$RUNNER_TEMP/rwx-rc11-cold-fence.log"
