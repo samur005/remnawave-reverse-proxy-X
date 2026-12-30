@@ -25,9 +25,9 @@ APP="rwx-fence-backend"
 APP_IP="10.239.31.10"
 RUNTIME="fence_runtime"
 OWNER="fence_owner"
-IMAGE="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc8-direct"
-IMAGE_IDS={"sha256:d4732208eccc92e1ba008f1aa9865f6a5167cd76209b14deb9abb797eb443c67",
-           "sha256:9ff459ecffee1f892b9f4b6f7cf4b43721aa37acca1204a27eb725eeea1ee43a"}
+IMAGE="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc11-panel-ip"
+IMAGE_IDS={"sha256:69d9dc75d197259d18aa6858f84e315e9d861f02b4e289c1662d6c640977dd8b",
+           "sha256:e7cd90e48ba1b4c874694d11896f55363eca6b574c11b982c7c5636115b1122d"}
 ROLES={"remnawave-api":("api",2,"/opt/app/dist/app.js"),
        "remnawave-jobs":("processor",2,"/opt/app/dist/processors.js"),
        "remnawave-scheduler":("scheduler",1,"/opt/app/dist/scheduler.js")}
