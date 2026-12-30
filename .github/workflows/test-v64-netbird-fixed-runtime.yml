@@ -1,4 +1,4 @@
-name: NetBird sealed fresh join isolated full lifecycle qualification
+name: NetBird sealed activation failure redacted diagnostic
 on:
   push:
     branches: ['candidate/v64-netbird-fixed-runtime']
@@ -17,8 +17,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$(git rev-parse HEAD^)" = e13882eb382fc419a0f9b058c12f67392683600d
-          test "$(git diff --name-only e13882eb382fc419a0f9b058c12f67392683600d HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
+          test "$(git rev-parse HEAD^)" = 04e3cdd86a49c272afd38e7612e45d976897704f
+          test "$(git diff --name-only 04e3cdd86a49c272afd38e7612e45d976897704f HEAD)" = ".github/workflows/test-v64-netbird-fixed-runtime.yml"
           test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = 8084c676e1d21429f74f8825407efa54f3a2b338
           test "$(git rev-parse HEAD:src/modules/ops_netbird_setup.py)" = 31dcd610d71353c3543b55d67fdab54e72b43bf7
           test "$(git rev-parse HEAD:tests/ops_netbird_fixed_runtime_test.py)" = 2c63b705b35f757a0ead43730750d88f24dd24b7
@@ -58,12 +58,52 @@ jobs:
           echo "47dcf7ed896bcc85e1536a5313a87ac82411ad7ec95d5d33a46f61eff21c2e82  $deb" | sha256sum -c
           sudo dpkg --install "$deb" >/dev/null
           sudo systemctl stop netbird.service
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$harness" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" | tee "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_FIXED_RUNTIME_ROLLBACK_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_TWO_PEER_TLS_WEBSOCKET_RELAY_OVERLAY_TCP_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_TWO_UNIQUE_SETUP_KEY_REGISTRATIONS_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_RECONNECT_NO_REREGISTRATION_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_SYSTEMD_CGROUP_RESTART_RELAY_IDENTITY_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_FOREIGN_ADVERTISED_STUN_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_WRONG_TLS_IDENTITY_FAIL_CLOSED_PASS "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx ACTUAL_CUSTOM_CLIENT_CGROUP_FULL_LIFECYCLE_PASS "$RUNNER_TEMP/rwx-runtime.log"
+          # Exact original fixture with only scratch logging instrumentation.
+          # End before enrollment; never create even synthetic setup keys.
+          python3 - "$harness" "$RUNNER_TEMP/rwx-activation-diag.sh" <<'PY'
+          import sys
+          from pathlib import Path
+          src=Path(sys.argv[1]).read_text()
+          boundary='flags=(--management-url "$origin"'
+          assert src.count(boundary)==1
+          src=src.split(boundary,1)[0]
+          start="    for peer in ('rwx-nb-p1','rwx-nb-p2'):\n"
+          end="elif op=='peers':\n"
+          assert src.count(start)==1 and src.count(end)==1
+          i=src.index(start); j=src.index(end,i)
+          src=src[:i]+src[j:]
+          anchor='elif action=="activate": script=rt.activation_script(origin,pin,op,paths)'
+          assert src.count(anchor)==1
+          src=src.replace(anchor,"elif action==\"activate\":\n    import shlex\n    script=rt.activation_script(origin,pin,op,paths)\n    def once(old,new):\n        global script\n        assert script.count(old)==1, \"unexpected activation diagnostic seam\"\n        script=script.replace(old,new,1)\n    verify=rt._verify_active()\n    once(verify,verify+\"printf 'DIAG_ACT_VERIFY_ACTIVE_PASS\\n'\\n\")\n    classifier=rt._JOIN_STATUS_CLASSIFIER\n    anchor=\"m=s.get('management',{}); q=s.get('signal',{}); peers=s.get('peers',{})\"\n    status_debug=anchor+\"\\n\"+\"print('DIAG_ACT_STATUS mgmt_down=%d signal_down=%d ipv4_empty=%d ipv6_empty=%d peers_zero=%d peers_connected_zero=%d signal_error_empty=%d guard_exact=%d mgmt_error_empty=%d connecting=%d idle=%d needslogin=%d' % (m.get('connected') is False,q.get('connected') is False,s.get('netbirdIp')=='',s.get('netbirdIpv6','')=='',peers.get('total')==0,peers.get('connected')==0,q.get('error')=='',m.get('error')=='fixed origin mode requires force relay, disabled DNS/routes and remote jobs',m.get('error')=='',s.get('daemonStatus')=='Connecting',s.get('daemonStatus')=='Idle',s.get('daemonStatus')=='NeedsLogin'),file=sys.stderr)\"\n    assert classifier.count(anchor)==1\n    once(shlex.quote(classifier),shlex.quote(classifier.replace(anchor,status_debug)))\n    phase='case \"$phase\" in GUARD|Idle|NeedsLogin) ;; *) exit 4 ;; esac\\n'\n    once(phase,phase+\"printf 'DIAG_ACT_PHASE_PASS\\n'\\n\")\n    checks=[\n        ('[ ! -e /etc/wiretrustee/config.json ] && [ ! -L /etc/wiretrustee/config.json ]','LEGACY_HOST'),\n        ('[ \"$(stat -Lc \\'%d:%i\\' \"$fixed/etc\")\" = \"$(stat -Lc \\'%d:%i\\' \"/proc/$pid/root/etc/netbird\")\" ]','ETC_MOUNT'),\n        ('[ \"$(stat -Lc \\'%d:%i\\' \"$fixed/state\")\" = \"$(stat -Lc \\'%d:%i\\' \"/proc/$pid/root/var/lib/netbird\")\" ]','STATE_MOUNT'),\n        ('[ ! -e \"/proc/$pid/root/etc/wiretrustee/config.json\" ] && [ ! -L \"/proc/$pid/root/etc/wiretrustee/config.json\" ]','LEGACY_NAMESPACE'),\n    ]\n    for check,label in checks:\n        once(check, 'if '+check+'; then printf \"DIAG_ACT_'+label+' PASS\\\\n\"; else printf \"DIAG_ACT_'+label+' FAIL\\\\n\"; fi\\n'+check)\n    inv='invocation=$(systemctl show \"$service\" -p InvocationID --value)\\n'\n    pidcheck='[ \"$(systemctl show \"$service\" -p MainPID --value)\" = \"$pid\" ]\\n'\n    once(pidcheck+inv,'if '+pidcheck.rstrip()+'; then printf \"DIAG_ACT_PID_MATCH PASS\\\\n\"; else printf \"DIAG_ACT_PID_MATCH FAIL\\\\n\"; fi\\n'+pidcheck+inv)\n    once(inv,inv+\"printf '%s' \\\"$invocation\\\" | python3 -c 'import re,sys; v=sys.stdin.read(); print(\\\"DIAG_ACT_INVOCATION_VALID\\\",int(bool(re.fullmatch(\\\"[a-f0-9]{32}\\\",v)) and v!=\\\"0\\\"*32))'\\n\")\n    proof=rt._FRESH_JOIN_PROOF\n    meta='    st=path.lstat()\\n'\n    meta_debug=(\n        \"    role='root' if path==p else 'config' if path==p/'etc'/'config.json' else 'etc' if path==p/'etc' else 'state' if path==p/'state' else 'child'\\n\"\n        \"    try:\\n\"\n        \"        st=path.lstat()\\n\"\n        \"    except OSError:\\n\"\n        \"        print('DIAG_ACT_META role=%s exists=0 owner=0 restricted=0 type_ok=0 link_ok=0' % role,file=sys.stderr)\\n\"\n        \"        raise\\n\"\n        \"    print('DIAG_ACT_META role=%s exists=1 owner=%d restricted=%d type_ok=%d link_ok=%d' % (role,st.st_uid==os.geteuid(),not bool(st.st_mode & 0o077),stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode),directory or st.st_nlink==1),file=sys.stderr)\\n\"\n    )\n    assert proof.count(meta)==1\n    observed=proof.replace(meta,meta_debug)\n    digest=\"proof=(operation+'\\\\n'+invocation+'\\\\n'+h.hexdigest()+'\\\\n').encode()\"\n    assert observed.count(digest)==1\n    observed=observed.replace(digest,\"print('DIAG_ACT_DIGEST_PASS',file=sys.stderr)\\n\"+digest)\n    ready=\"ready=p/'join-ready'; used=p/'join-attempted'\"\n    assert observed.count(ready)==1\n    observed=observed.replace(ready,ready+\"\\nprint('DIAG_ACT_READY_ABSENT %d USED_ABSENT %d' % (not os.path.lexists(ready),not os.path.lexists(used)),file=sys.stderr)\")\n    once(proof,observed)\n    end='RWX_FRESH_JOIN_PROOF\\ncomplete=1\\n'\n    once(end,\"RWX_FRESH_JOIN_PROOF\\nprintf 'DIAG_ACT_SEAL_PASS\\\\n'\\ncomplete=1\\n\")\n",1)
+          old='stderr=subprocess.DEVNULL,timeout=90)'
+          assert src.count(old)==1
+          src=src.replace(old,'stderr=subprocess.PIPE if action=="activate" else subprocess.DEVNULL,timeout=90)',1)
+          old="print(result.stdout.strip())\nif result.returncode:raise SystemExit(result.returncode)"
+          assert src.count(old)==1
+          src=src.replace(old,"if action==\"activate\":\n    import re\n    patterns=(\n        r'DIAG_ACT_(?:VERIFY_ACTIVE_PASS|PHASE_PASS|DIGEST_PASS|SEAL_PASS)',\n        r'DIAG_ACT_(?:LEGACY_HOST|ETC_MOUNT|STATE_MOUNT|LEGACY_NAMESPACE|PID_MATCH) (?:PASS|FAIL)',\n        r'DIAG_ACT_INVOCATION_VALID [01]',\n        r'DIAG_ACT_STATUS mgmt_down=[01] signal_down=[01] ipv4_empty=[01] ipv6_empty=[01] peers_zero=[01] peers_connected_zero=[01] signal_error_empty=[01] guard_exact=[01] mgmt_error_empty=[01] connecting=[01] idle=[01] needslogin=[01]',\n        r'DIAG_ACT_META role=(?:root|config|etc|state|child) exists=[01] owner=[01] restricted=[01] type_ok=[01] link_ok=[01]',\n        r'DIAG_ACT_READY_ABSENT [01] USED_ABSENT [01]',\n    )\n    for line in (result.stdout+'\\n'+(result.stderr or '')).splitlines():\n        if line=='FIXED_RUNTIME_ACTIVATED' or any(re.fullmatch(pattern,line) for pattern in patterns):\n            print(line)\n    print('DIAG_ACT_EXIT',result.returncode)\nelse:\n    print(result.stdout.strip())\nif result.returncode:raise SystemExit(result.returncode)",1)
+          # Never publish unfiltered service/runtime errors from this scratch run.
+          old="journalctl -u \"$ns.service\" --no-pager -n 20 | grep -E 'FIXED_RUNTIME|Failed|guard.py|Traceback|Error' || true"
+          assert src.count(old)==1
+          src=src.replace(old,"journalctl -u \"$ns.service\" --no-pager -n 20 | grep -q 'FIXED_RUNTIME_ACTUAL_TLS_AND_EGRESS_GUARD_PASS' && echo DIAG_ACT_TLS_EGRESS_GUARD_PASS || true",1)
+          old="print('MANAGER_START_DIAGNOSTIC',line[:350])"
+          assert src.count(old)==1
+          src=src.replace(old,"print('MANAGER_START_DIAGNOSTIC_PRESENT')",1)
+          assert 'trap cleanup EXIT' in src and 'runtime "$ns" activate' in src and 'runtime "$ns" join' not in src and 'setup-keys' not in src
+          src += r'''
+          ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("DIAG_PEERS_AFTER",len(p))'
+          for ns in "$p1" "$p2"; do
+            test ! -e "$fixture/$ns/setup.key"
+            ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
+            ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/diagnostic"
+            cmp "$fixture/$ns/before" "$fixture/$ns/diagnostic"
+            echo "DIAG_ROUTES_DNS_UNCHANGED $ns"
+          done
+          echo PRE_REGISTRATION_ACTIVATION_DIAGNOSTIC_COMPLETE
+          exit 0
+          '''
+          Path(sys.argv[2]).write_text(src)
+          PY
+          bash -n "$RUNNER_TEMP/rwx-activation-diag.sh"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-activation-diag.sh" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" | tee "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx PRE_REGISTRATION_ACTIVATION_DIAGNOSTIC_COMPLETE "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx 'DIAG_PEERS_AFTER 0' "$RUNNER_TEMP/rwx-runtime.log"
