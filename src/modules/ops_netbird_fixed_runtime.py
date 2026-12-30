@@ -253,6 +253,102 @@ cgroup=$(systemctl show "$service" -p ControlGroup --value)
 '''
 
 
+
+# Qualification only: these proofs are created solely by a fresh activation.
+# The stale retry is cancelled only before the one and only enrollment attempt.
+_JOIN_GUARD_ERROR = 'fixed origin mode requires force relay, disabled DNS/routes and remote jobs'
+_JOIN_STATUS_CLASSIFIER = r"""import json,sys
+s=json.load(sys.stdin)
+m=s.get('management',{}); q=s.get('signal',{}); peers=s.get('peers',{})
+if (m.get('connected') is not False or q.get('connected') is not False
+    or s.get('netbirdIp') != '' or s.get('netbirdIpv6','') != ''
+    or peers.get('total') != 0 or peers.get('connected') != 0
+    or q.get('error') != ''):
+    raise SystemExit(4)
+error=m.get('error')
+if error == 'fixed origin mode requires force relay, disabled DNS/routes and remote jobs' and s.get('daemonStatus') == 'Connecting':
+    print('GUARD')
+elif error == '' and s.get('daemonStatus') in ('Idle','NeedsLogin'):
+    print(s['daemonStatus'])
+else:
+    raise SystemExit(4)
+"""
+
+_FRESH_JOIN_PROOF = r"""import hashlib,os,re,stat,sys
+from pathlib import Path
+action,root,operation,invocation=sys.argv[1:]
+if action not in ('seal','consume','check') or not re.fullmatch('[a-f0-9]{32}',operation) or not re.fullmatch('[a-f0-9]{32}',invocation) or invocation == '0'*32:
+    raise SystemExit(4)
+p=Path(root)
+def checked(path, directory=False):
+    st=path.lstat()
+    if st.st_uid!=os.geteuid() or st.st_mode & 0o077 or (not stat.S_ISDIR(st.st_mode) if directory else not stat.S_ISREG(st.st_mode)) or (not directory and st.st_nlink!=1):
+        raise SystemExit(4)
+    return st
+checked(p,True)
+checked(p/'etc'/'config.json')
+h=hashlib.sha256()
+for dirname in ('etc','state'):
+    base=p/dirname
+    checked(base,True)
+    children=sorted(base.rglob('*'))
+    if len(children)>1024:
+        raise SystemExit(4)
+    for child in children:
+        isdir=stat.S_ISDIR(child.lstat().st_mode)
+        st=checked(child,isdir)
+        if st.st_size>16*1024*1024:
+            raise SystemExit(4)
+        rel=str(child.relative_to(p)).encode()
+        h.update(len(rel).to_bytes(4,'big')+rel+st.st_mode.to_bytes(4,'big'))
+        if not isdir:
+            with child.open('rb') as f:
+                h.update(st.st_size.to_bytes(8,'big'))
+                for block in iter(lambda:f.read(65536),b''):
+                    h.update(block)
+proof=(operation+'\n'+invocation+'\n'+h.hexdigest()+'\n').encode()
+ready=p/'join-ready'; used=p/'join-attempted'
+if action=='seal':
+    if os.path.lexists(used):
+        raise SystemExit(4)
+    fd=os.open(ready,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    with os.fdopen(fd,'wb') as f:
+        f.write(proof)
+else:
+    checked(ready)
+    if ready.read_bytes()!=proof:
+        raise SystemExit(4)
+    # mkdir is atomic: repeated/concurrent attempts fail closed, even if an
+    # earlier command failed or was interrupted after claiming this marker.
+    if action=='consume':
+        os.mkdir(used,0o700)
+    else:
+        checked(used,True)
+"""
+
+
+def _join_status_function():
+    return f'''join_phase() {{
+  status=$(timeout 10 env -i HOME="$fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$fixed/netbird" --daemon-addr "$socket" status --json 2>/dev/null) || return 4
+  printf '%s' "$status" | python3 -c {shlex.quote(_JOIN_STATUS_CLASSIFIER)}
+}}
+'''
+
+
+def _fresh_join_proof(action):
+    if action not in ('seal','consume','check'):
+        raise ValueError('Invalid fresh join proof action')
+    return f'''# Require the exact same live private mount namespace and invocation.
+[ "$(stat -Lc '%d:%i' "$fixed/etc")" = "$(stat -Lc '%d:%i' "/proc/$pid/root/etc/netbird")" ]
+[ "$(stat -Lc '%d:%i' "$fixed/state")" = "$(stat -Lc '%d:%i' "/proc/$pid/root/var/lib/netbird")" ]
+[ ! -e "/proc/$pid/root/etc/wiretrustee/config.json" ] && [ ! -L "/proc/$pid/root/etc/wiretrustee/config.json" ]
+[ "$(systemctl show "$service" -p MainPID --value)" = "$pid" ]
+invocation=$(systemctl show "$service" -p InvocationID --value)
+python3 - {action} "$fixed" "$op" "$invocation" <<'RWX_FRESH_JOIN_PROOF'
+{_FRESH_JOIN_PROOF}
+RWX_FRESH_JOIN_PROOF
+'''
+
 def activation_script(origin,pin,operation,paths=DEFAULT):
     host=_validate(paths,origin,pin,operation)
     unit=render_unit(origin,pin,operation,paths)
@@ -283,6 +379,9 @@ printf '%s\\n' "$op" > "$fixed/operation"
 install -m700 "$artifact" "$fixed/netbird"
 printf '%s  %s\\n' "$sha" "$fixed/netbird" | sha256sum -c - >/dev/null
 mkdir -m700 "$fixed/etc" "$fixed/state" "$fixed/logs" "$fixed/home"
+# Upstream service run can import an existing Wiretrustee identity on startup.
+# Never activate a purportedly fresh slot if that legacy source exists.
+[ ! -e /etc/wiretrustee/config.json ] && [ ! -L /etc/wiretrustee/config.json ]
 printf '127.0.0.1 localhost\\n::1 localhost\\n%s %s\\n' {shlex.quote(pin)} {shlex.quote(host)} > "$fixed/hosts"
 printf 'nameserver %s\\noptions attempts:1 timeout:1\\n' {shlex.quote(pin)} > "$fixed/resolv.conf"
 printf 'passwd: files\\ngroup: files\\nshadow: files\\nhosts: files dns\\nnetworks: files\\nprotocols: files\\nservices: files\\n' > "$fixed/nsswitch.conf"
@@ -298,7 +397,13 @@ mkdir -m755 -- "$dropdir"
 chmod 644 "$drop"
 systemctl daemon-reload
 systemctl restart "$service"
-'''+_verify_active()+'''complete=1
+'''+_verify_active()+_join_status_function()+'''phase=
+for attempt in $(seq 1 4); do
+  phase=$(join_phase) && break
+  sleep .25
+done
+case "$phase" in GUARD|Idle|NeedsLogin) ;; *) exit 4 ;; esac
+'''+_fresh_join_proof('seal')+'''complete=1
 printf 'FIXED_RUNTIME_ACTIVATED\\n'
 '''
 
@@ -327,12 +432,27 @@ printf 'FIXED_RUNTIME_ROLLED_BACK\\n'
 '''
 
 
+
+def _join_recovery_script():
+    return '''phase=$(join_phase)
+case "$phase" in
+  GUARD)
+    # The upstream WaitForReady Status aborts before SetConfig/Login when
+    # the fresh retry loop holds this exact (pre-dial) policy error.
+    # Stop only this operation's newly sealed, unused private runtime.
+    timeout 25 env -i HOME="$fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$fixed/netbird" --daemon-addr "$socket" down >/dev/null 2>&1
+    [ "$(join_phase)" = Idle ]
+    ;;
+  Idle|NeedsLogin) ;;
+  *) exit 4 ;;
+esac
+'''
+
 def join_script(origin,pin,operation,key,hostname,paths=DEFAULT):
     _validate(paths,origin,pin,operation)
     if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{12,128}',key) or not re.fullmatch(r'[a-z0-9-]{1,63}',hostname):
         raise ValueError('Invalid setup key or hostname')
-    return _variables(paths,operation)+_owned_runtime()+_verify_active()+f'''timeout 10 "$fixed/netbird" --daemon-addr "$socket" status --json | python3 -c 'import json,sys; v=json.load(sys.stdin); assert v.get("management",{{}}).get("connected") is False'
-d="$fixed/key-$op"
+    return _variables(paths,operation)+_owned_runtime()+_verify_active()+_join_status_function()+_fresh_join_proof('consume')+_join_recovery_script()+_fresh_join_proof('check')+f'''d="$fixed/key-$op"
 [ ! -e "$d" ] && [ ! -L "$d" ]
 mkdir -m700 "$d"
 trap 'rm -rf -- "$d"' EXIT
