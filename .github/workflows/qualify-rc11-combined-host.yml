@@ -1,0 +1,152 @@
+name: Qualify RC11 gated combined maintenance candidate
+on:
+  push:
+    branches: ['candidate/v63-rc11-combined-host-ci']
+    paths: ['.github/workflows/qualify-rc11-combined-host.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    if: github.repository == 'samur005/remnawave-reverse-proxy-X' && github.ref == 'refs/heads/candidate/v63-rc11-combined-host-ci'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      BASE: ff1aac7435046edd25c22b1c25ffc13226f903b6
+      MODULES: 804b2d636a90b9d34f00b8d10c58d41748340a3e
+      SOURCE: 94219b121d2e1f0de7f5632586c7e1b5f812abac
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact qualified source, package manifest and unchanged release gates
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git diff --name-only "$SOURCE" HEAD)" = '.github/workflows/qualify-rc11-combined-host.yml'
+          printf '%s\n' src/modules/edition.sh src/modules/ops-install.sh src/modules/ops_netbird_fixed_runtime.py src/modules/ops_netbird_setup.py tests/ops_netbird_fixed_runtime_test.py tests/ops_netbird_setup_test.py | LC_ALL=C sort | diff -u - <(git diff --name-only "$BASE" "$SOURCE" | LC_ALL=C sort)
+          test "$(git diff --name-only "$MODULES" "$SOURCE")" = 'src/modules/edition.sh'
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = ab4a1ac3c882c506124caefb0b0b3137063149ef
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_setup.py)" = 31dcd610d71353c3543b55d67fdab54e72b43bf7
+          test "$(git rev-parse HEAD:tests/ops_netbird_fixed_runtime_test.py)" = 958a0e749de71b4b81b56db2c1e3236d1c178f25
+          test "$(git rev-parse HEAD:tests/ops_netbird_setup_test.py)" = 5b0ace9978ddc155cb6b498b60a852160a808574
+          bash -n install_remnawave.sh
+          bash -n src/modules/ops-install.sh
+          bash -n src/modules/edition.sh
+          python3 -m py_compile src/modules/ops_netbird_setup.py src/modules/ops_netbird_fixed_runtime.py
+          python3 - <<'PY'
+          import hashlib,os,re,subprocess
+          from pathlib import Path
+          base,src,modules=(os.environ[k] for k in ('BASE','SOURCE','MODULES'))
+          def read(ref,path):
+              return subprocess.check_output(['git','show',ref+':'+path])
+          def text(ref,path):
+              return read(ref,path).decode('utf-8')
+          def sha(ref,path):
+              return hashlib.sha256(read(ref,path)).hexdigest()
+          install='src/modules/ops-install.sh'
+          old=text(base,install)
+          needle='ops_netbird.py ops_netbird_setup.py ops_bridge.py'
+          assert old.count(needle)==2
+          assert text(modules,install)==old.replace(needle,'ops_netbird.py ops_netbird_setup.py ops_netbird_fixed_runtime.py ops_bridge.py')
+          edition='src/modules/edition.sh'
+          old=text(base,edition)
+          old_manifest=re.search(r"<<'RWX_MANIFEST'\n(.*?)\nRWX_MANIFEST",old,re.S).group(1)
+          old_files={line.split()[1]:line.split()[0] for line in old_manifest.splitlines()}
+          assert len(old_files)==33
+          changes=['ops-install.sh','ops_netbird_setup.py','ops_netbird_fixed_runtime.py']
+          expected=old.replace('RWX_MAINTENANCE_COMMIT="ddfbaef731bccf03760d9c13942accab27749de8"',f'RWX_MAINTENANCE_COMMIT="{modules}"')
+          for file in changes[:2]:
+              expected=expected.replace(f'{old_files[file]}  {file}',f'{sha(modules,"src/modules/"+file)}  {file}')
+          setup_line=f'{sha(modules,"src/modules/ops_netbird_setup.py")}  ops_netbird_setup.py'
+          expected=expected.replace(setup_line,setup_line+'\n'+f'{sha(modules,"src/modules/ops_netbird_fixed_runtime.py")}  ops_netbird_fixed_runtime.py')
+          actual=text(src,edition)
+          assert actual==expected,'Unexpected installer manifest/image change'
+          new_manifest=re.search(r"<<'RWX_MANIFEST'\n(.*?)\nRWX_MANIFEST",actual,re.S).group(1)
+          new_files={line.split()[1]:line.split()[0] for line in new_manifest.splitlines()}
+          assert len(new_files)==34
+          for file,digest in new_files.items():
+              assert sha(modules,'src/modules/'+file)==digest,file
+              if file not in changes: assert old_files[file]==digest,file
+          assert '3.4.11-x.37-v63-rc10-backup-ui' in actual
+          print('RC11_COMBINED_HOST_EXACT_34_FILE_MANIFEST_OK')
+          PY
+      - name: Exact host unit tests with gates unchanged
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p '*netbird*_test.py'
+          python3 -m unittest discover -s tests -p ops_telegram_backup_test.py
+          PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src/modules python3 - <<'PY'
+          import ops_netbird_setup as n
+          import ops_netbird_fixed_runtime as f
+          assert n.JOIN_RELEASE_VERIFIED is False
+          assert n.FIXED_ORIGIN_JOIN_RELEASE_VERIFIED is False
+          assert f.CLIENT_ARTIFACT_RELEASE_VERIFIED is False
+          assert n._fixed_join_enabled() is False
+          assert n._can_apply({'nodeUuids':[],'join':False}) is True
+          assert n._can_apply({'nodeUuids':[],'join':True}) is False
+          assert n.parse_plan({'includePanel':True,'nodeUuids':[],'join':False,'managementUrl':'https://api.netbird.io'})['join'] is False
+          print('RC11_GATED_JOIN_REFUSAL_AND_INSTALL_CONTRACT_OK')
+          PY
+      - name: Install only maintenance service on disposable runner and verify RC10 to combined candidate
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -e /opt/remnawave-maintenance
+          test ! -e /var/lib/remnawave-maintenance
+          trap 'sudo systemctl stop remnawave-maintenance.service >/dev/null 2>&1 || true' EXIT
+          ip -4 route show default > "$RUNNER_TEMP/route4-before"
+          ip -6 route show default > "$RUNNER_TEMP/route6-before"
+          sha256sum /etc/resolv.conf > "$RUNNER_TEMP/dns-before.sha"
+          (dpkg-query -W netbird 2>/dev/null || true) > "$RUNNER_TEMP/netbird-before"
+          git show "$BASE":src/modules/edition.sh > "$RUNNER_TEMP/old-edition.sh"
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$RUNNER_TEMP/old-edition.sh"
+          sudo python3 -B - <<'PY'
+          import sys
+          sys.path.insert(0,"/opt/remnawave-maintenance")
+          import ops_telegram_backup as t
+          c=t.load()
+          assert c["encryptionEnabled"] is False and c["scheduleEnabled"] is False
+          c.update(token="123456:ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",chatId="12345678",recipient="age1"+"q"*58,verified=True,scheduleEnabled=False,encryptionEnabled=True,plaintextAcknowledged=False)
+          t.save(c)
+          assert (t.STATE_DIR/"config.json").stat().st_mode & 0o777 == 0o600
+          print("RC10_SYNTHETIC_CONFIG_OK")
+          PY
+          sudo sha256sum /var/lib/remnawave-maintenance/telegram-backup/config.json > "$RUNNER_TEMP/legacy.sha"
+          old_pid=$(sudo systemctl show remnawave-maintenance.service -p MainPID --value)
+          test "$old_pid" -gt 0
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$GITHUB_WORKSPACE/src/modules/edition.sh"
+          pid=$(sudo systemctl show remnawave-maintenance.service -p MainPID --value)
+          test "$pid" -gt 0
+          test "$pid" != "$old_pid"
+          sudo sha256sum -c "$RUNNER_TEMP/legacy.sha"
+          sudo curl --silent --fail --max-time 2 --unix-socket /run/remnawave-maintenance/ops.sock http://localhost/health
+          sudo python3 -B - "$GITHUB_WORKSPACE/src/modules/edition.sh" <<'PY'
+          import hashlib,re,sys
+          from pathlib import Path
+          sys.path.insert(0,"/opt/remnawave-maintenance")
+          import ops_netbird_setup as n
+          import ops_netbird_fixed_runtime as f
+          assert n.JOIN_RELEASE_VERIFIED is False and n.FIXED_ORIGIN_JOIN_RELEASE_VERIFIED is False
+          assert f.CLIENT_ARTIFACT_RELEASE_VERIFIED is False and n._fixed_join_enabled() is False
+          manifest=re.search(r"<<'RWX_MANIFEST'\n(.*?)\nRWX_MANIFEST",Path(sys.argv[1]).read_text(),re.S).group(1)
+          for line in manifest.splitlines():
+              digest,file=line.split()
+              if file=='ops-install.sh': continue
+              path=Path('/etc/systemd/system' if file=='remnawave-maintenance.service' else '/opt/remnawave-maintenance')/file
+              assert not path.is_symlink() and path.stat().st_uid==0
+              assert hashlib.sha256(path.read_bytes()).hexdigest()==digest,file
+          assert n._can_apply({'nodeUuids':[],'join':True}) is False
+          print('RC11_INSTALLED_MODULES_AND_GATES_OK')
+          PY
+          sudo bash -c 'DIR_REMNAWAVE=/opt/remnawave/; source "$1"; rwx_install_verified_maintenance' _ "$GITHUB_WORKSPACE/src/modules/edition.sh"
+          test "$pid" = "$(sudo systemctl show remnawave-maintenance.service -p MainPID --value)"
+          sudo sha256sum -c "$RUNNER_TEMP/legacy.sha"
+          ip -4 route show default > "$RUNNER_TEMP/route4-after"
+          ip -6 route show default > "$RUNNER_TEMP/route6-after"
+          cmp "$RUNNER_TEMP/route4-before" "$RUNNER_TEMP/route4-after"
+          cmp "$RUNNER_TEMP/route6-before" "$RUNNER_TEMP/route6-after"
+          sha256sum -c "$RUNNER_TEMP/dns-before.sha"
+          (dpkg-query -W netbird 2>/dev/null || true) > "$RUNNER_TEMP/netbird-after"
+          cmp "$RUNNER_TEMP/netbird-before" "$RUNNER_TEMP/netbird-after"
+          echo RC11_COMBINED_MAINTENANCE_RC10_UPGRADE_IDEMPOTENT_NO_NETWORK_CHANGES_OK
