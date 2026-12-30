@@ -1,0 +1,25 @@
+name: NetBird malformed-artifact regression
+on:
+  push:
+    branches:
+      - candidate/netbird-artifact-fail-closed-20261230
+    paths:
+      - src/modules/ops_netbird_fixed_runtime.py
+      - tests/ops_netbird_artifact_negative_test.py
+      - .github/workflows/netbird-artifact-offline-regression.yml
+permissions:
+  contents: read
+jobs:
+  offline-negative:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate exact guarded preflight in an isolated network namespace
+        run: |
+          set -eu
+          test "$(git hash-object src/modules/ops_netbird_fixed_runtime.py)" = d4ee041dad3cdf6006a30a8cc3aed96b1b790cd7
+          test "$(git hash-object tests/ops_netbird_artifact_negative_test.py)" = f3599732d33b515566ae980a5282472b6f33f34c
+          sudo timeout 60s unshare -n -- env -i PATH=/usr/bin:/bin python3 -B tests/ops_netbird_artifact_negative_test.py
