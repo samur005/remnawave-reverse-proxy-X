@@ -1,0 +1,93 @@
+name: RC11 NetBird authenticated synthetic daemon contract
+on:
+  push:
+    branches: ['candidate/rc11-netbird-authenticated-e2e']
+    paths: ['.github/workflows/test-rc11-netbird-authenticated.yml']
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify combined host and candidate API/UI source
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(git rev-parse HEAD^)" = 804b2d636a90b9d34f00b8d10c58d41748340a3e
+          test "$(git diff --name-only HEAD^ HEAD)" = "$(printf '%s\n' .github/workflows/test-rc11-netbird-authenticated.yml qualification/netbird-api-ui/auth-e2e.cjs qualification/netbird-api-ui/fixture_daemon.py | sort)"
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = ab4a1ac3c882c506124caefb0b0b3137063149ef
+          test "$(git rev-parse HEAD:src/modules/ops_netbird_setup.py)" = 31dcd610d71353c3543b55d67fdab54e72b43bf7
+          test "$(git rev-parse HEAD:src/modules/ops_daemon.py)" = d0e9381d661476ac3df4747f098851cebebf87ce
+          root="$RUNNER_TEMP/rwx-rc11-auth"
+          install -d -m700 "$root" "$root/host" "$root/backend" "$root/frontend"
+          cp -- src/modules/*.py "$root/host/"
+          for row in 'backend backend-X 51d7480c86880c78f55eb6610a5263eb59c60590' 'frontend frontend-X 0e8da0ac35a2d29fecd27b657c257a896a93e2f2'; do
+            read -r name repo sha <<< "$row"
+            git -C "$root/$name" init -q
+            git -C "$root/$name" fetch --depth=1 "https://github.com/samur005/$repo.git" "$sha"
+            git -C "$root/$name" checkout --detach FETCH_HEAD
+            test "$(git -C "$root/$name" rev-parse HEAD)" = "$sha"
+          done
+          test "$(git -C "$root/backend" rev-parse HEAD:src/modules/maintenance/maintenance.transport.ts)" = d45a257ae7d5b543c66260b200e96f02a926e685
+          test "$(git -C "$root/frontend" rev-parse HEAD:src/pages/dashboard/maintenance/netbird-setup.model.ts)" = 7cf6f53ca6315e6c6e69ebb2a775ae7a0c51e1f6
+          test "$(git -C "$root/frontend" rev-parse HEAD:src/pages/dashboard/maintenance/netbird-setup.feature.tsx)" = 941b62433b60a6dcfe95be65969686dc3394f4ae
+          cp -- qualification/netbird-api-ui/fixture_daemon.py "$root/fixture_daemon.py"
+          cp -- qualification/netbird-api-ui/auth-e2e.cjs "$root/backend/auth-e2e.cjs"
+          python3 -m py_compile "$root/fixture_daemon.py"
+          node --check "$root/backend/auth-e2e.cjs"
+      - name: Exact candidate pure contract tests and auth dependency install
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rwx-rc11-auth"
+          node --version
+          test "$(node --version)" = v24.24.0
+          # Backend contract sources are copied byte-for-byte; only the
+          # standalone module resolver supplies their extensionless imports.
+          contract="$root/contract"
+          mkdir -p "$contract/src/modules/maintenance" "$contract/libs/contract/constants/roles"
+          cp "$root/backend/src/modules/maintenance/"{maintenance.transport.ts,maintenance.transport.test.ts,netbird.setup.contract.test.ts,tunnels.contract.ts} "$contract/src/modules/maintenance/"
+          cp "$root/backend/libs/contract/constants/roles/role.ts" "$contract/libs/contract/constants/roles/"
+          printf '{"type":"module"}\n' > "$contract/package.json"
+          cat > "$contract/loader.mjs" <<'JS'
+          import { registerHooks } from 'node:module';
+          registerHooks({resolve(specifier,context,nextResolve){try{return nextResolve(specifier,context)}catch(err){if(err.code==='ERR_MODULE_NOT_FOUND'&&/^\.\.?\//.test(specifier)&&!specifier.endsWith('.ts'))return nextResolve(specifier+'.ts',context);throw err}}});
+          JS
+          (cd "$contract"; node --experimental-transform-types --import "$contract/loader.mjs" --test src/modules/maintenance/maintenance.transport.test.ts src/modules/maintenance/netbird.setup.contract.test.ts)
+          (cd "$root/frontend"; node --experimental-transform-types --test tests/netbird-setup.test.mjs)
+          (cd "$root/backend"; npm ci --ignore-scripts --no-audit --no-fund)
+          node "$root/backend/auth-e2e.cjs" --compile-only
+      - name: Actual JWT-guarded API to actual private daemon with false JOIN gates
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          root="$RUNNER_TEMP/rwx-rc11-auth"
+          node_bin="$(command -v node)"
+          python_bin="$(command -v python3)"
+          outer="$(readlink /proc/self/ns/net)"
+          # No TCP or external network: both HTTP entrypoints are private
+          # Unix sockets inside a disposable isolated network namespace.
+          sudo unshare --net env RWX_OUTER_NETNS="$outer" /bin/bash -c '
+            set -eu
+            root="$1"; node_bin="$2"; python_bin="$3"
+            "$python_bin" -B "$root/fixture_daemon.py" "$root" >"$root/daemon.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true" EXIT
+            for i in $(seq 1 100); do
+              [ -S "$root/run/daemon.sock" ] && [ -f "$root/run/daemon-ready" ] && break
+              kill -0 "$pid" 2>/dev/null || { cat "$root/daemon.log"; exit 1; }
+              sleep .05
+            done
+            test -S "$root/run/daemon.sock"
+            "$node_bin" "$root/backend/auth-e2e.cjs" || { cat "$root/daemon.log"; exit 1; }
+            wait "$pid" || { cat "$root/daemon.log"; exit 1; }
+            cat "$root/daemon.log"
+            trap - EXIT
+          ' -- "$root" "$node_bin" "$python_bin"
