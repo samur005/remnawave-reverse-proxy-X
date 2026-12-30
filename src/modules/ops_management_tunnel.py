@@ -817,7 +817,7 @@ def _is_managed_proxy_url(proxy_url: str | None, state: dict | None) -> bool:
     parsed = urllib.parse.urlparse(proxy_url)
     expected_host = state.get("brokerHost") or "127.0.0.1"
     return (
-        parsed.scheme == "socks5h"
+        parsed.scheme in ("socks5", "socks5h")
         and parsed.hostname == expected_host
         and parsed.port == state.get("brokerPort")
     )
@@ -1242,7 +1242,7 @@ def apply_switch(
         require(probe.get("mtlsRejected") is True,
                 "Через резервный брокер нода не отклонила подключение без клиентского сертификата.")
 
-        proxy_url = f"socks5h://{username}:{password}@{broker_host}:{broker_port}"
+        proxy_url = f"socks5://{username}:{password}@{broker_host}:{broker_port}"
         panel.set_node_proxy_url(nuuid, proxy_url)
         proxy_updated = True
 

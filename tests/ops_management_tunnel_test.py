@@ -342,7 +342,7 @@ class TestManagementTunnel(unittest.TestCase):
         # Proxy URL was written to panel, but credentials must NOT appear in API response
         node_proxy = self.panel.node(NODE_UUID)["proxyUrl"]
         self.assertIsNotNone(node_proxy)
-        self.assertTrue(node_proxy.startswith("socks5h://rwx-"))
+        self.assertTrue(node_proxy.startswith("socks5://rwx-"))
         self.assertNotIn("socks5h://", json.dumps(applied))
 
         # 5. Manual return (disable) restores direct route and stops broker
