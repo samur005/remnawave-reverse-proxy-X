@@ -1,4 +1,4 @@
-name: NetBird fixed runtime pre-registration Status diagnostic
+name: NetBird fixed runtime owned pre-registration Down diagnostic
 on:
   push:
     branches: ['candidate/v64-netbird-fixed-runtime']
@@ -78,7 +78,9 @@ jobs:
             }
           }
           func main() {
-            if len(os.Args) != 2 || !strings.HasPrefix(os.Args[1], "unix://") { os.Exit(2) }
+            if len(os.Args) != 3 || !strings.HasPrefix(os.Args[1], "unix://") || (os.Args[2]!="before" && os.Args[2]!="after") { os.Exit(2) }
+            before := os.Args[2]=="before"
+            ok := true
             ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
             conn, err := cmd.DialClientGRPCServer(ctx, os.Args[1])
             cancel()
@@ -95,9 +97,20 @@ jobs:
               klass := "NONE"
               if err != nil { klass=classify(gstatus.Convert(err).Message()) }
               fmt.Printf("PROBE_STATUS wait=%t code=%s error_class=%s\n", wait, gstatus.Code(err), klass)
-              if err == nil && out.GetFullStatus()!=nil {
+              if before && wait {
+                if err==nil || klass!="GUARD_REQUIRED_FLAGS" { ok=false }
+              } else {
+                if err!=nil || out.GetFullStatus()==nil { ok=false; continue }
                 m := out.GetFullStatus().GetManagementState()
+                q := out.GetFullStatus().GetSignalState()
                 fmt.Printf("PROBE_MANAGEMENT wait=%t connected=%t error_class=%s\n", wait, m.GetConnected(), classify(m.GetError()))
+                fmt.Printf("PROBE_SIGNAL wait=%t connected=%t error_class=%s\n", wait, q.GetConnected(), classify(q.GetError()))
+                if m==nil || q==nil || m.GetConnected() || q.GetConnected() { ok=false }
+                if before {
+                  if classify(m.GetError())!="GUARD_REQUIRED_FLAGS" { ok=false }
+                } else {
+                  if m.GetError()!="" || q.GetError()!="" || out.GetStatus()!="Idle" { ok=false }
+                }
               }
             }
             ctx, cancel = context.WithTimeout(context.Background(), 4*time.Second)
@@ -106,7 +119,9 @@ jobs:
             fmt.Printf("PROBE_CONFIG_CODE %s\n", gstatus.Code(err))
             if err == nil {
               fmt.Printf("PROBE_CONFIG force_relay_profile=%t disable_dns=%t disable_client_routes=%t disable_server_routes=%t remote_jobs_allowed=%t disable_auto_connect=%t\n", cfg.GetForceRelay(), cfg.GetDisableDns(), cfg.GetDisableClientRoutes(), cfg.GetDisableServerRoutes(), cfg.GetRemoteJobsAllowed(), cfg.GetDisableAutoConnect())
-            }
+            } else { ok=false }
+            if !ok { os.Exit(1) }
+            fmt.Printf("PROBE_EXPECTATIONS_PASS %s\n", os.Args[2])
           }
           GO
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/rwx-status-probe" ./client/rwxstatusprobe
@@ -125,21 +140,49 @@ jobs:
           i=src.index(start); j=src.index(end,i)
           src=src[:i]+src[j:]
           assert 'trap cleanup EXIT' in src and 'runtime "$ns" activate' in src
+          anchor='elif action=="join":\n'
+          assert src.count(anchor)==1
+          src=src.replace(anchor,'elif action=="verify": script=rt._variables(paths,op)+rt._owned_runtime()+rt._verify_active()\n'+anchor,1)
           src += r'''
           probe="$4"
           test -x "$probe"
+          cat > "$fixture/profilehash.py" <<'HASH'
+          import hashlib,sys
+          from pathlib import Path
+          for root in sys.argv[1:]:
+              h=hashlib.sha256()
+              for path in sorted(Path(root).rglob('*')):
+                  if path.is_file() and not path.is_symlink():
+                      h.update(str(path.relative_to(root)).encode());h.update(path.read_bytes())
+              print(h.hexdigest())
+          HASH
+          state_hash() {
+            python3 "$fixture/profilehash.py" /etc/netbird /var/lib/netbird "$fixture/$p1/etc" "$fixture/$p1/state" "$fixture/$p2/etc" "$fixture/$p2/state" "$fixture/$p1/owned/fixed/etc" "$fixture/$p1/owned/fixed/state" "$fixture/$p2/owned/fixed/etc" "$fixture/$p2/owned/fixed/state"
+          }
+          state_hash > "$fixture/profile-before"
           ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("DIAG_PEERS_BEFORE",len(p))'
           for ns in "$p1" "$p2"; do
             echo "DIAG_PEER $ns"
             test ! -e "$fixture/$ns/setup.key"
-            timeout 25 env -i HOME="$fixture/$ns/owned/fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$probe" "unix://$fixture/$ns/run/netbird.sock" 2>/dev/null
+            runtime "$ns" verify
+            echo "DIAG_EXACT_OWNERSHIP_RUNTIME_PASS $ns"
+            ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
+            timeout 30 env -i HOME="$fixture/$ns/owned/fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$probe" "unix://$fixture/$ns/run/netbird.sock" before 2>/dev/null
+            ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; assert len(json.load(sys.stdin))==0'
+            timeout 25 env -i HOME="$fixture/$ns/owned/fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$fixture/$ns/owned/fixed/netbird" --daemon-addr "unix://$fixture/$ns/run/netbird.sock" down >/dev/null 2>&1
+            echo "DIAG_OWNED_DOWN_SUCCESS $ns"
+            timeout 30 env -i HOME="$fixture/$ns/owned/fixed/home" PATH=/usr/sbin:/usr/bin:/sbin:/bin "$probe" "unix://$fixture/$ns/run/netbird.sock" after 2>/dev/null
+            runtime "$ns" verify
             ip -n "$ns" link show wt0 >/dev/null 2>&1 && exit 1
             ip netns exec "$ns" python3 "$fixture/snapshot.py" > "$fixture/$ns/diagnostic"
             cmp "$fixture/$ns/before" "$fixture/$ns/diagnostic"
             echo "DIAG_ROUTES_DNS_UNCHANGED $ns"
+            state_hash > "$fixture/profile-after"
+            cmp "$fixture/profile-before" "$fixture/profile-after"
+            echo "DIAG_ALL_PROFILE_HASHES_UNCHANGED $ns"
           done
           ip netns exec "$mgmt" python3 "$fixture/api.py" "$fixture" peers | python3 -c 'import json,sys; p=json.load(sys.stdin); assert len(p)==0; print("DIAG_PEERS_AFTER",len(p))'
-          echo PRE_REGISTRATION_STATUS_DIAGNOSTIC_COMPLETE
+          echo PRE_REGISTRATION_OWNED_DOWN_DIAGNOSTIC_COMPLETE
           exit 0
           '''
           assert 'runtime "$ns" join' not in src and 'setup-keys' not in src
@@ -147,6 +190,6 @@ jobs:
           PY
           bash -n "$RUNNER_TEMP/rwx-status-only.sh"
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash "$RUNNER_TEMP/rwx-status-only.sh" "$RUNNER_TEMP/rwx-netbird" "$RUNNER_TEMP/netbird-server" "$modules" "$RUNNER_TEMP/rwx-status-probe" | tee "$RUNNER_TEMP/rwx-runtime.log"
-          grep -Fx PRE_REGISTRATION_STATUS_DIAGNOSTIC_COMPLETE "$RUNNER_TEMP/rwx-runtime.log"
+          grep -Fx PRE_REGISTRATION_OWNED_DOWN_DIAGNOSTIC_COMPLETE "$RUNNER_TEMP/rwx-runtime.log"
           grep -Fx 'DIAG_PEERS_BEFORE 0' "$RUNNER_TEMP/rwx-runtime.log"
           grep -Fx 'DIAG_PEERS_AFTER 0' "$RUNNER_TEMP/rwx-runtime.log"
