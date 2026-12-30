@@ -1363,7 +1363,7 @@ def _apply_reconciled_rules_remote(remote, ipt_new: str, ufw_active: bool, stale
     if ipt_new.strip():
         encoded = ipt_new.encode("utf-8").hex()
         remote.run(
-            f"python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex({shlex.quote(encoded)}))' | iptables-restore",
+            f"set -o pipefail; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' | iptables-restore",
             timeout=20,
         )
     if ufw_active:
@@ -1470,7 +1470,7 @@ def _restore_firewall_backup_remote(remote, backup_payload: dict):
     if ipt_before.strip():
         encoded = ipt_before.encode("utf-8").hex()
         remote.run(
-            f"python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex({shlex.quote(encoded)}))' | iptables-restore",
+            f"set -o pipefail; python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex(\"{encoded}\"))' | iptables-restore",
             timeout=20,
         )
 
