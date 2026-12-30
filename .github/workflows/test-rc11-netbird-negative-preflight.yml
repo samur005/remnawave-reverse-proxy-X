@@ -20,7 +20,7 @@ jobs:
           test "$(git rev-parse HEAD:src/modules/ops_netbird_fixed_runtime.py)" = d4ee041dad3cdf6006a30a8cc3aed96b1b790cd7
           test "$(git diff --name-only 078dcb9cad1949d0793d9cd85870245e695ef931 HEAD)" = "$(printf '%s\n' .github/workflows/test-rc11-netbird-negative-preflight.yml src/modules/ops_netbird_fixed_runtime.py | sort)"
       - name: Negative-only preflight (no client artifact or enrollment)
-        run: sudo python3 tests/ops_netbird_artifact_negative_test.py -v
+        run: sudo python3 -B tests/ops_netbird_artifact_negative_test.py -v
       - name: Existing NetBird tests
         run: |
           set -euo pipefail
