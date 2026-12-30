@@ -79,9 +79,9 @@ sha={CLIENT_SHA256}
 
 
 def _artifact_check():
-    return '''[ -d "$(dirname "$artifact")" ] && [ ! -L "$(dirname "$artifact")" ]
+    return '''[ -d "$(dirname "$artifact")" ] && [ ! -L "$(dirname "$artifact")" ] || exit 4
 [ "$(stat -c '%u:%a' "$(dirname "$artifact")")" = 0:700 ]
-[ -f "$artifact" ] && [ ! -L "$artifact" ]
+[ -f "$artifact" ] && [ ! -L "$artifact" ] || exit 4
 case "$(stat -c '%u:%a:%h' "$artifact")" in 0:600:1|0:700:1) ;; *) exit 4 ;; esac
 printf '%s  %s\\n' "$sha" "$artifact" | sha256sum -c - >/dev/null
 [ -e /sys/fs/cgroup/cgroup.controllers ]
