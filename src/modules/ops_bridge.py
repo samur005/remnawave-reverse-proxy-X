@@ -1040,6 +1040,8 @@ def _item_label(item):
         return f"SSH-клиент обратного туннеля на {item.get('address')}"
     if kind == "exit_key":
         return f"SSH-ключи обратного туннеля на {item.get('address')}"
+    if kind == "jump_key":
+        return f"Ключ промежуточного узла {item.get('jumpName') or item.get('address', '')} ({item.get('comment', '')})"
     return f"Объект {kind}"
 
 
@@ -1062,7 +1064,7 @@ def plan_remove(panel, directory, journal_data, kind):
             state, reason, _ = _inspect_assignment_item(panel, item)
         elif ikind == "profile":
             state, reason, _ = _inspect_profile_item(panel, item)
-        elif ikind in ("firewall", "entry_server", "exit_client", "exit_key"):
+        elif ikind in ("firewall", "entry_server", "exit_client", "exit_key", "jump_key"):
             state, reason = ("already_removed" if item.get("removed") else "will_remove"), ""
         else:
             state, reason = "intervention_required", "Неизвестный объект в журнале; требуется вмешательство."
@@ -1230,7 +1232,7 @@ def apply_remove(panel, directory, journal_path, journal_data, kind, *,
                 was_removed = bool(item.get("removed"))
                 item["removed"] = True
                 results.append({"kind": ikind, "label": label_text, "status": "already_removed" if was_removed else "removed", "verified": True})
-            elif ikind in ("entry_server", "exit_client", "exit_key"):
+            elif ikind in ("entry_server", "exit_client", "exit_key", "jump_key"):
                 require(remote_cleanup is not None, "Нет обработчика очистки обратного туннеля.")
                 remote_cleanup(item, remote_factory)
                 was_removed = bool(item.get("removed"))
@@ -1271,6 +1273,10 @@ def apply_remove(panel, directory, journal_path, journal_data, kind, *,
                         t["ports"].add(spec[k])
             elif item["side"] == "exit" and "bridgePort" in spec:
                 t["ports"].add(spec["bridgePort"])
+        elif item["kind"] == "jump_key":
+            key = (item["address"], item.get("configuredAddress"))
+            t = targets.setdefault(key, {"ports": set(), "markers": set(), "sides": set(), "jumpComments": set()})
+            t.setdefault("jumpComments", set()).add(item["comment"])
 
     for (addr, conf_addr), info in targets.items():
         try:
