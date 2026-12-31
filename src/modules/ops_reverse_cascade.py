@@ -300,7 +300,10 @@ def _proxy_command_opt(d, jump):
              f"-o StrictHostKeyChecking=yes -o UserKnownHostsFile={d}/known_hosts "
              f"-o GlobalKnownHostsFile=/dev/null -o HostKeyAlgorithms=ssh-ed25519 "
              f"-o UpdateHostKeys=no -o ConnectTimeout=10 -o PermitLocalCommand=no "
-             f"-W %h:%p root@{jump_ip}")
+             # systemd expands %h/%p specifiers in unit files (to the home
+             # directory and the unit prefix), so escape them as %%h:%%p;
+             # systemd passes %h:%p to ssh, which expands them itself.
+             f"-W %%h:%%p root@{jump_ip}")
     return f" -o 'ProxyCommand={inner}'"
 
 
