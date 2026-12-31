@@ -26,8 +26,8 @@ import ops_bridge as b
 import ops_netbird as nb
 import ops_netbird_fixed_runtime as fixed_runtime
 
-SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply', 'netbird.setup.status', 'netbird.setup.recover'}
-MUTATING = {'netbird.setup.apply', 'netbird.setup.recover'}
+SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply', 'netbird.setup.status', 'netbird.setup.recover', 'netbird.setup.disconnect'}
+MUTATING = {'netbird.setup.apply', 'netbird.setup.recover', 'netbird.setup.disconnect'}
 # AMD64 package install passed in an isolated Debian systemd root-host VM.
 # Live management enrollment and ACL path remain separately gated.
 INSTALL_RELEASE_VERIFIED = True
@@ -36,6 +36,9 @@ REMOTE_INSTALL_RELEASE_VERIFIED = True
 # on disposable native aarch64 systemd hosts. Enrollment remains separate.
 ARM64_INSTALL_RELEASE_VERIFIED = True
 JOIN_RELEASE_VERIFIED = False
+# Separate release gate for official NetBird Cloud (https://api.netbird.io) join.
+# Keep False on main until explicit release approval.
+CLOUD_JOIN_RELEASE_VERIFIED = False
 FIXED_ORIGIN_JOIN_RELEASE_VERIFIED = False
 # Candidate artifact provenance only; not a released or installed package.
 FIXED_CLIENT_UPSTREAM_COMMIT = 'dbbf6a730b75af45b6b62b0805b5ed6b14f14048'
@@ -137,7 +140,11 @@ def _fixed_target_origin_check(target,origin,ip):
 
 def parse_plan(payload):
     fields={'includePanel','nodeUuids','join','managementUrl'}
-    if type(payload.get('join')) is not bool or set(payload)!=(fields|{'fixedOriginIp'} if payload['join'] else fields):
+    if type(payload.get('join')) is not bool:
+        raise ValueError('Invalid NetBird setup plan')
+    is_cloud = payload.get('managementUrl') == CLOUD
+    expected_fields = fields if (not payload['join'] or is_cloud) else (fields | {'fixedOriginIp'})
+    if set(payload) != expected_fields:
         raise ValueError('Invalid NetBird setup plan')
     if type(payload['includePanel']) is not bool or not isinstance(payload['nodeUuids'],list) or len(payload['nodeUuids'])>MAX_NODES:
         raise ValueError('Invalid NetBird target list')
@@ -146,11 +153,22 @@ def parse_plan(payload):
         raise ValueError('Duplicate/empty target list')
     result={'includePanel':payload['includePanel'],'nodeUuids':nodes,'join':payload['join'],'managementUrl':CLOUD}
     if payload['join']:
-        origin,ip=_fixed_origin(payload['managementUrl'],payload['fixedOriginIp'])
-        result.update(managementUrl=origin,fixedOriginIp=ip)
+        if is_cloud:
+            result['managementUrl']=management_url(CLOUD)
+        else:
+            origin,ip=_fixed_origin(payload['managementUrl'],payload['fixedOriginIp'])
+            result.update(managementUrl=origin,fixedOriginIp=ip)
     elif payload['managementUrl']!=CLOUD:
         raise ValueError('Unexpected management URL for installation only')
     return result
+
+
+def parse_disconnect(payload):
+    if set(payload) != {'target','purge'} or type(payload.get('purge')) is not bool:
+        raise ValueError('Invalid NetBird setup disconnect')
+    raw=payload['target']
+    target='panel' if raw=='panel' else uuid(raw)
+    return target, payload['purge']
 
 
 def parse_apply(payload):
@@ -359,7 +377,8 @@ def _blocking(state,join,origin):
 def _plan(panel,spec):
     require(not _pending(), 'Есть незавершённая операция NetBird. Сначала проверьте её.')
     local=_inspect(Local())
-    if spec['join']:
+    cloud_join=_is_cloud_join(spec)
+    if spec['join'] and not cloud_join:
         # A stock connected peer is never adopted as a fixed-policy custom
         # peer. Initial candidate requires a disconnected panel selected;
         # remote-only join and actual mutation remain unqualified.
@@ -368,7 +387,7 @@ def _plan(panel,spec):
     for ident in (['panel'] if spec['includePanel'] else [])+spec['nodeUuids']:
         identity,target=_target(panel,ident); state=local if ident=='panel' else _inspect(target)
         _blocking(state,spec['join'],spec['managementUrl'])
-        if spec['join']:
+        if spec['join'] and not cloud_join:
             require(not state['managementConnected'],'Уже подключённый клиент NetBird нельзя переключать этим мастером.')
             _fixed_target_origin_check(target,spec['managementUrl'],spec['fixedOriginIp'])
         rows.append(dict(identity, before=state, install=not state['installed'], needsKey=spec['join'] and not state['managementConnected']))
@@ -469,6 +488,26 @@ rm -- {p}
 printf "JOIN_FINISHED\\n"
 '''
 
+
+def _disconnect_script(purge=False):
+    # Strictly requires the wizard-owned marker before touching netbird or its files.
+    purge_block = '''
+DEBIAN_FRONTEND=noninteractive dpkg --purge netbird >/dev/null 2>&1
+for d in /var/lib/netbird /etc/netbird /var/lib/remnawave-netbird-wizard; do
+  [ ! -L "$d" ] && rm -rf -- "$d"
+done
+printf 'PURGED\n'
+''' if purge else '''
+printf 'DISCONNECTED\n'
+'''
+    return f'''set -eu
+umask 077
+[ "$(id -u)" = 0 ]
+[ ! -L {MARKER} ] && [ "$(stat -c '%u:%a' {MARKER})" = 0:600 ] && [ "$(cat {MARKER})" = remnawave-netbird-v1 ]
+timeout 20 netbird down >/dev/null 2>&1 || true
+systemctl stop netbird >/dev/null 2>&1 || true
+{purge_block}'''
+
 def _wait_join(target,origin):
     deadline=time.monotonic()+35
     while True:
@@ -493,9 +532,19 @@ def _check_path(row,overlay):
     return paths
 
 
+def _is_cloud_join(spec):
+    return bool(spec.get('join') and spec.get('managementUrl') == CLOUD)
+
+
+def _cloud_join_enabled():
+    return CLOUD_JOIN_RELEASE_VERIFIED
+
+
 def _can_apply(spec):
     install_ok=INSTALL_RELEASE_VERIFIED and (not spec['nodeUuids'] or REMOTE_INSTALL_RELEASE_VERIFIED)
-    return install_ok and (not spec['join'] or _fixed_join_enabled())
+    if not spec['join']:
+        return install_ok
+    return install_ok and (_cloud_join_enabled() if _is_cloud_join(spec) else _fixed_join_enabled())
 
 
 def _fixed_join_enabled():
@@ -508,11 +557,22 @@ def _fixed_paths(target):
 
 def _apply(panel,ident,keys):
     record=_load(ident)
-    require(not record['spec']['join'] or _fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
-    require(_can_apply(record['spec']),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
+    spec=record['spec']
+    cloud_join=_is_cloud_join(spec)
+    if spec['join']:
+        if cloud_join:
+            require(_cloud_join_enabled(),'Подключение к NetBird Cloud пока не открыто для релиза.')
+        else:
+            require(_fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
+    require(_can_apply(spec),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
     require(record.get('state')=='planned' and 0<=time.time()-record['createdAt']<=TTL and not _pending(ident),'План истёк либо существует незавершённая операция.')
     require(set(keys)=={r['target'] for r in record['targets'] if r['needsKey']},'Для каждой выбранной новой регистрации нужен отдельный setup-key.')
-    spec=record['spec']; origin,pin=_fixed_origin(spec['managementUrl'],spec['fixedOriginIp']) if spec['join'] else (CLOUD,None)
+    if not spec['join']:
+        origin,pin=CLOUD,None
+    elif cloud_join:
+        origin,pin=management_url(CLOUD),None
+    else:
+        origin,pin=_fixed_origin(spec['managementUrl'],spec['fixedOriginIp'])
     # Re-read all target identities and preflight before any writes. A later
     # host-key mismatch also fails in Remote.run rather than trying another IP.
     resolved=[]
@@ -523,7 +583,7 @@ def _apply(panel,ident,keys):
         # Compare immutable eligibility fields; no changes if another operator
         # installed or joined while the confirmation modal was open.
         require(all(state.get(k)==planned['before'].get(k) for k in ('architecture','installed','version','managementConnected','managementUrl','owned','stale')),'Состояние клиента изменилось после плана.')
-        if spec['join']:
+        if spec['join'] and not cloud_join:
             require(not state['managementConnected'] and not state['signalConnected'],'Уже подключённый клиент нельзя переключать.')
             _fixed_target_origin_check(target,origin,pin)
             require(target.run(fixed_runtime.preflight_script(origin,pin,ident,_fixed_paths(planned['target']),state['installed']),timeout=25)=='FIXED_RUNTIME_PREFLIGHT_OK','Не подтверждена готовность фиксированного клиента.')
@@ -550,13 +610,19 @@ def _apply(panel,ident,keys):
                 attempted_join=True
                 row['state']='joining';_save(record)
                 key=keys.pop(planned['target'])
+                hostname='rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target']
                 try:
-                    paths=_fixed_paths(planned['target'])
-                    require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
-                    activated=True
-                    require(target.run(fixed_runtime.join_script(origin,pin,ident,key,'rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target'],paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
+                    if cloud_join:
+                        require(target.run(_join_script(key,hostname,origin,ident),timeout=65)=='JOIN_SUBMITTED','Не подтверждено подключение клиента NetBird.')
+                    else:
+                        paths=_fixed_paths(planned['target'])
+                        require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
+                        activated=True
+                        require(target.run(fixed_runtime.join_script(origin,pin,ident,key,hostname,paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
                 finally: del key
                 current=_wait_join(target,origin)
+                if cloud_join:
+                    require(target.run(_finish_join_script(ident,down=False),timeout=25)=='JOIN_FINISHED','Не удалось завершить маркер подключения NetBird.')
             row['routeDnsPreserved']=_same_routes(current,before)
             require(row['routeDnsPreserved'],'После подключения изменились прежние маршруты или DNS.')
             row.update(_safe_view(current))
@@ -582,7 +648,9 @@ def _apply(panel,ident,keys):
                     # Only a setup-owned previously disconnected peer may be
                     # taken down after a failed enrollment. Never purge or
                     # revoke an existing account automatically.
-                    if activated:
+                    if cloud_join:
+                        require(target.run(_finish_join_script(ident,down=True),timeout=35)=='JOIN_FINISHED','Не подтверждён откат подключения NetBird.')
+                    elif activated:
                         require(target.run(fixed_runtime.rollback_script(origin,pin,ident,_fixed_paths(planned['target'])),timeout=50)=='FIXED_RUNTIME_ROLLED_BACK','Не подтверждён откат фиксированного клиента.')
                     else:
                         # Activation can fail after a transport interruption.
@@ -634,7 +702,7 @@ def _catalog(panel):
         r=_load(p.stem)
         if r['state']!='planned':recent.append({k:r[k] for k in ('planId','createdAt','state')})
     recent=sorted(recent,key=lambda r:r['createdAt'],reverse=True)[:5]
-    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_fixed_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
+    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_cloud_join_enabled() or _fixed_join_enabled(),'cloudJoinEnabled':_cloud_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
 
 
 def _recover(panel,ident):
@@ -656,16 +724,61 @@ def _recover(panel,ident):
     return _view(record)
 
 
+def _disconnect(panel,target_id,purge):
+    require(not _pending(),'Есть незавершённая операция NetBird. Сначала проверьте её.')
+    identity,target=_target(panel,target_id)
+    before=_inspect(target)
+    op_id=secrets.token_hex(16)
+    if not before['installed']:
+        require(not before['stale'],'Обнаружена сторонняя конфигурация NetBird; мастер её не удаляет.')
+        panel_ok=_panel_health()
+        row={'target':identity['target'],'label':identity['label'],'state':'purged' if purge else 'disconnected','changed':False,'routeDnsPreserved':True,'panelHealthy':panel_ok,**_safe_view(before)}
+        record={'planId':op_id,'createdAt':int(time.time()),'state':'completed','spec':{'includePanel':target_id=='panel','nodeUuids':[] if target_id=='panel' else [target_id],'join':False,'managementUrl':CLOUD,'disconnect':True,'purge':purge},'targets':[dict(identity,before=before,install=False,needsKey=False)],'results':[row]}
+        _save(record)
+        return {'status':'ok' if panel_ok else 'warning','operationId':op_id,'target':identity['target'],'purge':purge,'state':row['state'],'changed':False,'routeDnsPreserved':True,'panelHealthy':panel_ok,'panel':_safe_view(before)}
+    require(before['owned'],'Установленный клиент NetBird не принадлежит мастеру; отключение через мастер запрещено.')
+    if not purge and not before['managementConnected'] and not before['signalConnected']:
+        panel_ok=_panel_health()
+        row={'target':identity['target'],'label':identity['label'],'state':'disconnected','changed':False,'routeDnsPreserved':True,'panelHealthy':panel_ok,**_safe_view(before)}
+        record={'planId':op_id,'createdAt':int(time.time()),'state':'completed','spec':{'includePanel':target_id=='panel','nodeUuids':[] if target_id=='panel' else [target_id],'join':False,'managementUrl':CLOUD,'disconnect':True,'purge':False},'targets':[dict(identity,before=before,install=False,needsKey=False)],'results':[row]}
+        _save(record)
+        return {'status':'ok' if panel_ok else 'warning','operationId':op_id,'target':identity['target'],'purge':False,'state':'disconnected','changed':False,'routeDnsPreserved':True,'panelHealthy':panel_ok,'panel':_safe_view(before)}
+    expected='PURGED' if purge else 'DISCONNECTED'
+    require(target.run(_disconnect_script(purge),timeout=90)==expected,'Не подтверждено отключение клиента NetBird.')
+    after=_inspect(target)
+    require(not after['managementConnected'] and not after['signalConnected'],'Клиент NetBird остался подключённым после отключения.')
+    if purge:
+        require(not after['installed'] and not after['owned'],'Пакет NetBird не был полностью удалён.')
+    route_ok=_same_routes(after,before)
+    panel_ok=_panel_health()
+    state_label='purged' if purge else 'disconnected'
+    row={'target':identity['target'],'label':identity['label'],'state':state_label,'changed':True,'routeDnsPreserved':route_ok,'panelHealthy':panel_ok,**_safe_view(after)}
+    record={'planId':op_id,'createdAt':int(time.time()),'state':'completed' if route_ok and panel_ok else 'partial','spec':{'includePanel':target_id=='panel','nodeUuids':[] if target_id=='panel' else [target_id],'join':False,'managementUrl':CLOUD,'disconnect':True,'purge':purge},'targets':[dict(identity,before=before,install=False,needsKey=False)],'results':[row]}
+    _save(record)
+    require(route_ok,'После отключения NetBird изменились маршруты или DNS.')
+    require(panel_ok,'Панель перестала отвечать на проверку здоровья.')
+    return {'status':'ok','operationId':op_id,'target':identity['target'],'purge':purge,'state':state_label,'changed':True,'routeDnsPreserved':route_ok,'panelHealthy':panel_ok,'panel':_safe_view(after)}
+
+
 def dispatch(action,payload):
     if action not in SUPPORTED or not isinstance(payload,dict):raise ValueError('Invalid NetBird setup action')
     with _lock():
-        panel=b.Panel() if (action=='netbird.setup.catalog' or action=='netbird.setup.plan' and payload.get('nodeUuids') or action in MUTATING) else None
+        needs_panel=(
+            action=='netbird.setup.catalog'
+            or (action=='netbird.setup.plan' and bool(payload.get('nodeUuids')))
+            or (action=='netbird.setup.disconnect' and payload.get('target')!='panel')
+            or action in {'netbird.setup.apply','netbird.setup.recover'}
+        )
+        panel=b.Panel() if needs_panel else None
         if action=='netbird.setup.catalog':
             if payload: raise ValueError('Unexpected fields')
             return _catalog(panel)
         if action=='netbird.setup.plan':return _plan(panel,parse_plan(payload))
         if action=='netbird.setup.status':return _view(_load(parse_ident(payload)))
         if action=='netbird.setup.recover':return _recover(panel,parse_ident(payload))
+        if action=='netbird.setup.disconnect':
+            target_id,purge=parse_disconnect(payload)
+            return _disconnect(panel,target_id,purge)
         ident,keys=parse_apply(payload)
         try:return _apply(panel,ident,keys)
         finally: keys.clear();payload.pop('setupKeys',None)

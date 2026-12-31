@@ -40,6 +40,12 @@ class Remote:
             if self.fail_join:raise n.b.BridgeError('fixture failure')
             self.state=state(True,True,True,'c'*64 if self.changed_route else 'a'*64,'100.64.1.1' if self.name=='panel' else '100.64.1.2')
             return 'JOIN_SUBMITTED'
+        if 'dpkg --purge netbird' in s:
+            self.state=state(False,False,False)
+            return 'PURGED'
+        if 'DISCONNECTED' in s:
+            self.state=state(True,False,True)
+            return 'DISCONNECTED'
         if 'netbird down' in s:
             self.state=state(True,False,True)
             return 'JOIN_FINISHED'
@@ -154,9 +160,65 @@ class Tests(unittest.TestCase):
         self.assertEqual(list(n.STATE_DIR.glob('*.json')),[])
         self.assertGreaterEqual(self.node.origin_checks,1)
     def test_fixed_catalog_reports_both_gates_hard_closed(self):
-        with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'JOIN_RELEASE_VERIFIED',True),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True):
+        with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'JOIN_RELEASE_VERIFIED',True),patch.object(n,'FIXED_ORIGIN_JOIN_RELEASE_VERIFIED',True),patch.object(n,'CLOUD_JOIN_RELEASE_VERIFIED',False):
             c=n._catalog(None)
-            self.assertFalse(c['joinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
+            self.assertFalse(c['joinEnabled']);self.assertFalse(c['cloudJoinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled']);self.assertTrue(c['applyEnabled'])
+        with patch.object(n.nb,'_status',return_value={'nodes':[]}),patch.object(n,'CLOUD_JOIN_RELEASE_VERIFIED',True):
+            c=n._catalog(None)
+            self.assertTrue(c['joinEnabled']);self.assertTrue(c['cloudJoinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled'])
+    def test_cloud_join_gated_off_by_default_and_works_when_enabled(self):
+        p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+        self.assertFalse(p['applyEnabled'])
+        with self.assertRaises(n.b.BridgeError):
+            n._apply(None,p['planId'],{'panel':KEY})
+        with patch.object(n,'CLOUD_JOIN_RELEASE_VERIFIED',True):
+            p2=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+            self.assertTrue(p2['applyEnabled']);self.assertTrue(p2['targets'][0]['needsKey'])
+            res=n._apply(None,p2['planId'],{'panel':KEY})
+            self.assertEqual(res['state'],'completed')
+            self.assertEqual(res['results'][0]['state'],'connected')
+            self.assertEqual(res['results'][0]['overlayAddress'],'100.64.1.1')
+            self.assertNotIn(KEY,json.dumps(res))
+            self.assertNotIn(KEY,(n.STATE_DIR/(p2['planId']+'.json')).read_text())
+            # Idempotent second join: already connected -> needsKey=False
+            cmds_before=len(self.panel.commands)
+            p3=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+            self.assertFalse(p3['targets'][0]['needsKey'])
+            res3=n._apply(None,p3['planId'],{})
+            self.assertEqual(res3['state'],'completed')
+            self.assertEqual(len(self.panel.commands),cmds_before)
+        with self.assertRaises(ValueError):
+            n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD,'fixedOriginIp':FIXED_IP})
+    def test_disconnect_positive_negative_ownership_and_idempotency(self):
+        # Negative payload checks
+        for bad in ({},{'target':'panel'},{'target':'panel','purge':'yes'},{'target':'../x','purge':False},{'target':'panel','purge':False,'extra':1}):
+            with self.assertRaises(ValueError): n.parse_disconnect(bad)
+        # Idempotent when not installed
+        r0=n._disconnect(None,'panel',False)
+        self.assertEqual(r0['state'],'disconnected');self.assertFalse(r0['changed']);self.assertEqual(self.panel.commands,[])
+        # Refuses stale unowned config when not installed
+        self.panel.state['stale']=True
+        with self.assertRaises(n.b.BridgeError): n._disconnect(None,'panel',True)
+        # Refuses installed client not owned by wizard
+        self.panel.state=state(True,True,owned=False,ip='100.64.1.1')
+        with self.assertRaises(n.b.BridgeError): n._disconnect(None,'panel',False)
+        with self.assertRaises(n.b.BridgeError): n._disconnect(None,'panel',True)
+        self.assertEqual(self.panel.commands,[])
+        # Positive disconnect (purge=False) on owned connected client
+        self.panel.state=state(True,True,owned=True,ip='100.64.1.1')
+        r1=n._disconnect(None,'panel',False)
+        self.assertEqual(r1['state'],'disconnected');self.assertTrue(r1['changed']);self.assertTrue(r1['routeDnsPreserved']);self.assertTrue(r1['panelHealthy'])
+        self.assertFalse(self.panel.state['managementConnected']);self.assertTrue(self.panel.state['installed'])
+        # Idempotent second disconnect (purge=False) when already disconnected
+        cmds_before=len(self.panel.commands)
+        r2=n._disconnect(None,'panel',False)
+        self.assertEqual(r2['state'],'disconnected');self.assertFalse(r2['changed']);self.assertEqual(len(self.panel.commands),cmds_before)
+        # Positive purge (purge=True) removes owned package and state
+        r3=n._disconnect(None,'panel',True)
+        self.assertEqual(r3['state'],'purged');self.assertTrue(r3['changed']);self.assertFalse(self.panel.state['installed']);self.assertFalse(self.panel.state['owned'])
+        # Idempotent second purge when already purged
+        r4=n._disconnect(None,'panel',True)
+        self.assertEqual(r4['state'],'purged');self.assertFalse(r4['changed'])
     def test_plan_state_changed_and_stale_fail_before_writes(self):
         p=self.plan();self.panel.state=state(True,False,True)
         with self.assertRaises(n.b.BridgeError):n._apply(None,p['planId'],{})
