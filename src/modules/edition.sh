@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.37-v63-rc11-panel-ip"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.40"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,15 +16,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:69d9dc75d197259d18aa6858f84e315e9d861f02b4e289c1662d6c640977dd8b"
-RWX_BACKEND_CONFIG="sha256:e7cd90e48ba1b4c874694d11896f55363eca6b574c11b982c7c5636115b1122d"
-RWX_BACKEND_SHA="cb98964f8a01cd11cd40c4059d6e52e3e743fbf7235db883deabd06c205ab766"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.37-v63-rc11-panel-ip/image-3.4.11-x.37-v63-rc11-panel-ip-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:1c435a50fe7e85e7807ce1e6ab97478ce83065c03cd619b8f55fa08751ced94e"
+RWX_BACKEND_CONFIG="sha256:09479c99066db236a7f2dbf8ea117d1fb2de087135319f7f1dfc8589a4340a7a"
+RWX_BACKEND_SHA="ea31ebf67ea42ab25dcc1cd92d666ea024d9276e38e4a8df98aac58faddb8912"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.40/image-3.4.11-x.40-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="804b2d636a90b9d34f00b8d10c58d41748340a3e"
+RWX_MAINTENANCE_COMMIT="593114a5ca0d583c7187a08d4fd952ce4b299bc1"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -54,15 +54,15 @@ rwx_install_verified_maintenance() (
     work=$(mktemp -d) || return 1
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
-ae262728b9fc7392aae0c8bdd56213dca6d7143286bcf46311de8c529105f726  ops-install.sh
-a55c906dab93f359ba8803dcccb363e12db1cdab4b0577c1c1a27af2192c0ca3  ops_daemon.py
+8195c948396be86ab4fc4c3c996633ffea1899596693bee1b9764d60bbe7a2c4  ops-install.sh
+acab6361a7818e9e32b6f674b58252d88c63a36a34f68022fdc9e4efce6854d7  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
 3645ed631264c87c0625b1aa26e8b5cda307183d3d772560901bc91261122687  ops_bridge.py
 e378080532fa8bfbc007e913e07cd98c07975a07092d54b9d92943e02dbfb7a7  ops_reverse_cascade.py
-02027ce43e0a895d1bbeb3a51c4f817dea8c0b1936c1df334fc5cab30e8cfca7  ops_ssh_enrollment.py
-b92229e844c6fb70a32bdb29542bd873bf5eb2ca2aef36c5da3becf2d33b5a32  ops_node_install.py
+01e007f2d4185e058f7b02682ec796ce8b784d1a84a271b3dd7f43dbfba7e2f8  ops_ssh_enrollment.py
+3f9ec47bc5ffe2528c9c584161aa7e658fe2f772a837144a5da8818885f04e7d  ops_node_install.py
 6ce2e5aebd459f11ea65af92c2feea5bf08a4c1721991a21e51a83c8862becd9  ops_warp.py
 236f1438d61a0f906ea44e00b89876d5455bf439423d0ed13d8bb266519f1c33  ops_warp_remote.py
 5c2d212066b611fb430b1a4641e593b03d2443d451e48e2244ab9d6992d86e6a  ops_subscription_rules.py
@@ -85,8 +85,9 @@ cc9a9753b5005b09836be3d0f3af92c15f02cc8e03b73c4da7daec464d8f72ac  ops_restore_ca
 131f5884e490394fa12c8048278874299075c139ef9289cc823f6f40d06f3029  ops_orion_index.html
 ae21e036da89bd8f4a20c65c9e9623e759ca15eecd1717add86f0d6673b316fb  remnawave-maintenance.service
 c7cc6e032945e71d8c1dca451752862a492817db65c698109da4f25e624e8cb8  ops_direct_cascade.py
-bdf2a6df8a72c30bb606a224694614f3a77034f24c1ebadb8580777342c9a72c  ops_netbird_setup.py
-c6da582292aec47a52be9e5754f857261b6a98abce7a1e42e1395b182d86cb82  ops_netbird_fixed_runtime.py
+c12af67d543130f28cbfbfec669807cb460fabcfb3340375dfc86c4a3e3cedc4  ops_management_tunnel.py
+085af36d642d21002e764461068774a3d19e659b8911cdfdd48c0f8e3cebd479  ops_netbird_setup.py
+13439b0652d02c8bf396998cea830807a7f897f62ef353e54b62fd5f21404ffa  ops_netbird_fixed_runtime.py
 95dac963b2cd8f75e19edfe86a532fa37384e8594fc53e9df14a669980a58c0c  ops_certificates.py
 RWX_MANIFEST
     # Reinstall preflight and actual installation can invoke this twice.
