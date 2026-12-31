@@ -303,6 +303,7 @@ class Ops:
             if action=="ssh.enrollment.apply":
                 payload.pop("credential",None)
             if action=="netbird.setup.apply": payload.pop("setupKeys",None)
+            if action=="netbird.setup.token.set": payload.pop("token",None)
             if action=="telegram.configure": payload.pop("token",None)
             if action=="telegram.proxy.save": payload.pop("password",None)
             with self.lock:

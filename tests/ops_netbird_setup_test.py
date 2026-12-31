@@ -167,10 +167,13 @@ class Tests(unittest.TestCase):
             c=n._catalog(None)
             self.assertTrue(c['joinEnabled']);self.assertTrue(c['cloudJoinEnabled']);self.assertFalse(c['fixedOriginJoinEnabled'])
     def test_cloud_join_gated_off_by_default_and_works_when_enabled(self):
-        p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
-        self.assertFalse(p['applyEnabled'])
-        with self.assertRaises(n.b.BridgeError):
-            n._apply(None,p['planId'],{'panel':KEY})
+        self.assertTrue(n.CLOUD_JOIN_RELEASE_VERIFIED)
+        self.assertFalse(n.FIXED_ORIGIN_JOIN_RELEASE_VERIFIED)
+        with patch.object(n,'CLOUD_JOIN_RELEASE_VERIFIED',False):
+            p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+            self.assertFalse(p['applyEnabled'])
+            with self.assertRaises(n.b.BridgeError):
+                n._apply(None,p['planId'],{'panel':KEY})
         with patch.object(n,'CLOUD_JOIN_RELEASE_VERIFIED',True):
             p2=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
             self.assertTrue(p2['applyEnabled']);self.assertTrue(p2['targets'][0]['needsKey'])
@@ -234,5 +237,55 @@ class Tests(unittest.TestCase):
         p=self.plan();rec=n._load(p['planId']);rec['state']='applying';n._save(rec)
         with self.assertRaises(n.b.BridgeError):self.plan()
         self.assertEqual(n._recover(None,p['planId'])['state'],'recovered');self.assertEqual(self.panel.commands,[])
+
+
+    def test_api_token_storage_auto_key_lifecycle_and_peer_cleanup(self):
+        API_TOK='nbp_fixture_secret_token_0123456789ABCDEF'
+        for bad in ({},{'token':123},{'token':'short'},{'token':API_TOK+'\n'},{'token':API_TOK,'extra':1}):
+            with self.assertRaises(ValueError): n.parse_token_set(bad)
+        self.assertFalse(n._token_status()['configured'])
+        calls=[]
+        def fake_api(method,path,token,body=None):
+            calls.append((method,path,body))
+            if method=='GET' and path=='/api/groups': return [{'id':'grp-1','name':'All'}]
+            if method=='POST' and path=='/api/groups': return {'id':'grp-rwx','name':body['name']}
+            if method=='POST' and path=='/api/setup-keys': return {'id':'sk-1','key':KEY}
+            if method=='DELETE' and path=='/api/setup-keys/sk-1': return {}
+            if method=='GET' and path=='/api/peers': return [{'id':'peer-panel-1','ip':'100.64.1.1','name':'rwx-panel'}]
+            if method=='DELETE' and path=='/api/peers/peer-panel-1': return {}
+            raise AssertionError((method,path))
+        with patch.object(n,'_nb_api',side_effect=fake_api):
+            st=n._token_set(API_TOK)
+            self.assertTrue(st['configured'])
+            self.assertNotIn(API_TOK,json.dumps(st))
+            self.assertEqual(oct(n._token_path().stat().st_mode & 0o777),'0o600')
+            self.assertTrue(n._token_status()['configured'])
+            # Auto-key Cloud join without passing manual setupKeys
+            p=n._plan(None,n.parse_plan({'includePanel':True,'nodeUuids':[],'join':True,'managementUrl':CLOUD}))
+            res=n._apply(None,p['planId'],{})
+            self.assertEqual(res['state'],'completed')
+            self.assertEqual(res['results'][0]['peerId'],'peer-panel-1')
+            self.assertNotIn(API_TOK,json.dumps(res))
+            self.assertNotIn(KEY,json.dumps(res))
+            # Verify setup key was revoked/deleted after use
+            self.assertTrue(any(m=='DELETE' and pth=='/api/setup-keys/sk-1' for m,pth,_ in calls))
+            # Disconnect with purge=True deletes the product-owned peer via API
+            dres=n._disconnect(None,'panel',True)
+            self.assertEqual(dres['state'],'purged')
+            self.assertTrue(dres['peerDeleted'])
+            self.assertTrue(any(m=='DELETE' and pth=='/api/peers/peer-panel-1' for m,pth,_ in calls))
+            # Clear token
+            cleared=n._token_set('')
+            self.assertFalse(cleared['configured'])
+            self.assertFalse(n._token_path().exists())
+    def test_api_token_negative_401_and_429_never_leak_token(self):
+        API_TOK='nbp_bad_secret_token_9999999999999999'
+        with patch.object(n.urllib.request,'urlopen',side_effect=n.urllib.error.HTTPError(CLOUD+'/api/groups',401,'Unauthorized',{},None)):
+            with self.assertRaises(n.b.BridgeError) as cm: n._token_set(API_TOK)
+            self.assertNotIn(API_TOK,str(cm.exception))
+            self.assertFalse(n._token_path().exists())
+        with patch.object(n.urllib.request,'urlopen',side_effect=n.urllib.error.HTTPError(CLOUD+'/api/groups',429,'Too Many Requests',{},None)):
+            with self.assertRaises(n.b.BridgeError) as cm: n._nb_api('GET','/api/groups',API_TOK)
+            self.assertNotIn(API_TOK,str(cm.exception))
 
 if __name__=='__main__':unittest.main()

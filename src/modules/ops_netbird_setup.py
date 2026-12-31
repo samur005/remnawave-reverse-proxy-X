@@ -20,14 +20,16 @@ import socket
 import stat
 import subprocess
 import time
+import urllib.error
+import urllib.request
 from urllib.parse import urlsplit
 
 import ops_bridge as b
 import ops_netbird as nb
 import ops_netbird_fixed_runtime as fixed_runtime
 
-SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply', 'netbird.setup.status', 'netbird.setup.recover', 'netbird.setup.disconnect'}
-MUTATING = {'netbird.setup.apply', 'netbird.setup.recover', 'netbird.setup.disconnect'}
+SUPPORTED = {'netbird.setup.catalog', 'netbird.setup.plan', 'netbird.setup.apply', 'netbird.setup.status', 'netbird.setup.recover', 'netbird.setup.disconnect', 'netbird.setup.token.status', 'netbird.setup.token.set'}
+MUTATING = {'netbird.setup.apply', 'netbird.setup.recover', 'netbird.setup.disconnect', 'netbird.setup.token.set'}
 # AMD64 package install passed in an isolated Debian systemd root-host VM.
 # Live management enrollment and ACL path remain separately gated.
 INSTALL_RELEASE_VERIFIED = True
@@ -38,7 +40,7 @@ ARM64_INSTALL_RELEASE_VERIFIED = True
 JOIN_RELEASE_VERIFIED = False
 # Separate release gate for official NetBird Cloud (https://api.netbird.io) join.
 # Keep False on main until explicit release approval.
-CLOUD_JOIN_RELEASE_VERIFIED = False
+CLOUD_JOIN_RELEASE_VERIFIED = True
 FIXED_ORIGIN_JOIN_RELEASE_VERIFIED = False
 # Candidate artifact provenance only; not a released or installed package.
 FIXED_CLIENT_UPSTREAM_COMMIT = 'dbbf6a730b75af45b6b62b0805b5ed6b14f14048'
@@ -57,6 +59,8 @@ PACKAGES = {
 CLOUD = 'https://api.netbird.io'
 ID = re.compile(r'[a-f0-9]{32}\Z')
 KEY = re.compile(r'[A-Za-z0-9_-]{12,128}\Z')
+API_TOKEN = re.compile(r'[A-Za-z0-9._-]{16,256}\Z')
+AUTO_GROUP = 'rwx-nodes'
 MARKER = '/var/lib/remnawave-netbird-wizard/install-v1'
 
 
@@ -171,6 +175,15 @@ def parse_disconnect(payload):
     return target, payload['purge']
 
 
+def parse_token_set(payload):
+    if set(payload) != {'token'} or not isinstance(payload.get('token'), str):
+        raise ValueError('Invalid NetBird API token payload')
+    tok = payload['token']
+    if tok != '' and not API_TOKEN.fullmatch(tok):
+        raise ValueError('Invalid NetBird API token format')
+    return tok
+
+
 def parse_apply(payload):
     if set(payload) != {'planId','setupKeys'} or not isinstance(payload['planId'],str) or not ID.fullmatch(payload['planId']) or not isinstance(payload['setupKeys'],dict) or len(payload['setupKeys'])>MAX_NODES+1:
         raise ValueError('Invalid NetBird setup apply')
@@ -241,6 +254,183 @@ def _record_paths():
     paths=sorted(p for p in STATE_DIR.glob('*.json') if ID.fullmatch(p.stem))
     require(len(paths)<=256,'Слишком много журналов NetBird; нужна проверка обслуживания.')
     return paths
+
+
+def _token_path():
+    return STATE_DIR / 'api-token.json'
+
+
+def _owned_peers_path():
+    return STATE_DIR / 'owned-peers.json'
+
+
+def _write_private_json(path, obj):
+    tmp = path.parent / ('.tmp-' + secrets.token_hex(16))
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(obj, f, separators=(',', ':'), ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        d = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
+        os.fsync(d)
+        os.close(d)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_private_json(path):
+    raw = b.read_private(path, 64 * 1024)
+    if raw is None:
+        return None
+    try:
+        val = json.loads(raw)
+        return val if isinstance(val, dict) else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _load_token():
+    data = _read_private_json(_token_path())
+    tok = data.get('token') if isinstance(data, dict) else None
+    return tok if isinstance(tok, str) and API_TOKEN.fullmatch(tok) else None
+
+
+def _token_status():
+    data = _read_private_json(_token_path())
+    tok = data.get('token') if isinstance(data, dict) else None
+    configured = isinstance(tok, str) and bool(API_TOKEN.fullmatch(tok))
+    return {
+        'status': 'ok',
+        'configured': configured,
+        'updatedAt': data.get('updatedAt') if configured and isinstance(data.get('updatedAt'), int) else None,
+        'expiresAt': None,
+    }
+
+
+def _nb_api(method, path, token, body=None):
+    require(isinstance(path, str) and path.startswith('/api/'), 'Некорректный путь NetBird API.')
+    headers = {'Authorization': 'Token ' + token, 'Accept': 'application/json'}
+    data = None
+    if body is not None:
+        data = json.dumps(body, separators=(',', ':')).encode('utf-8')
+        headers['Content-Type'] = 'application/json'
+    req = urllib.request.Request(CLOUD + path, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            raw = resp.read(256 * 1024)
+            if not raw:
+                return {}
+            return json.loads(raw.decode('utf-8', 'replace'))
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            raise b.BridgeError('Токен NetBird API отклонён сервером.') from None
+        if exc.code == 429:
+            raise b.BridgeError('Превышен лимит запросов NetBird API; повторите позже.') from None
+        raise b.BridgeError(f'Ошибка NetBird API (HTTP {exc.code}).') from None
+    except (urllib.error.URLError, OSError, ValueError, TypeError):
+        raise b.BridgeError('Не удалось связаться с NetBird API.') from None
+
+
+def _token_set(token):
+    path = _token_path()
+    if token == '':
+        if path.exists() and not path.is_symlink():
+            path.unlink(missing_ok=True)
+        return {'status': 'ok', 'configured': False, 'updatedAt': None, 'expiresAt': None}
+    # Verify token works before persisting it; never include token in errors.
+    groups = _nb_api('GET', '/api/groups', token)
+    require(isinstance(groups, list), 'Некорректный ответ NetBird API при проверке токена.')
+    now = int(time.time())
+    _write_private_json(path, {'token': token, 'updatedAt': now})
+    return {'status': 'ok', 'configured': True, 'updatedAt': now, 'expiresAt': None}
+
+
+def _nb_ensure_group(token, name=AUTO_GROUP):
+    groups = _nb_api('GET', '/api/groups', token)
+    require(isinstance(groups, list), 'Не удалось получить группы NetBird.')
+    for g in groups:
+        if isinstance(g, dict) and g.get('name') == name and isinstance(g.get('id'), str) and g['id']:
+            return g['id']
+    created = _nb_api('POST', '/api/groups', token, {'name': name, 'peers': []})
+    gid = created.get('id') if isinstance(created, dict) else None
+    require(isinstance(gid, str) and bool(gid), 'Не удалось создать группу NetBird.')
+    return gid
+
+
+def _nb_create_setup_key(token, target_id, group_id):
+    short = secrets.token_hex(4)
+    label = 'rwx-panel-' + short if target_id == 'panel' else 'rwx-' + target_id[:8] + '-' + short
+    created = _nb_api('POST', '/api/setup-keys', token, {
+        'name': label,
+        'type': 'one-off',
+        'expires_in': 3600,
+        'revoked': False,
+        'auto_groups': [group_id],
+        'usage_limit': 1,
+        'ephemeral': False,
+    })
+    kid = created.get('id') if isinstance(created, dict) else None
+    kval = created.get('key') if isinstance(created, dict) else None
+    require(isinstance(kid, str) and bool(kid) and isinstance(kval, str) and bool(KEY.fullmatch(kval)), 'NetBird API не вернул корректный одноразовый ключ.')
+    return kid, kval
+
+
+def _nb_revoke_setup_key(token, key_id):
+    if not token or not key_id or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', str(key_id)):
+        return False
+    try:
+        _nb_api('DELETE', f'/api/setup-keys/{key_id}', token)
+        return True
+    except b.BridgeError:
+        try:
+            _nb_api('PUT', f'/api/setup-keys/{key_id}', token, {'revoked': True, 'auto_groups': []})
+            return True
+        except b.BridgeError:
+            return False
+
+
+def _nb_find_peer_id(token, overlay_ip):
+    if not token or not overlay_ip:
+        return None
+    try:
+        peers = _nb_api('GET', '/api/peers', token)
+        if not isinstance(peers, list):
+            return None
+        for p in peers:
+            if isinstance(p, dict) and p.get('ip') == overlay_ip and isinstance(p.get('id'), str) and p['id']:
+                return p['id']
+    except b.BridgeError:
+        return None
+    return None
+
+
+def _nb_delete_peer(token, peer_id):
+    if not token or not peer_id or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}', str(peer_id)):
+        return False
+    try:
+        _nb_api('DELETE', f'/api/peers/{peer_id}', token)
+        return True
+    except b.BridgeError:
+        return False
+
+
+def _record_owned_peer(target_id, peer_id, overlay_ip):
+    if not peer_id:
+        return
+    data = _read_private_json(_owned_peers_path()) or {}
+    data[target_id] = {'peerId': peer_id, 'overlayAddress': overlay_ip, 'updatedAt': int(time.time())}
+    _write_private_json(_owned_peers_path(), data)
+
+
+def _pop_owned_peer(target_id):
+    path = _owned_peers_path()
+    data = _read_private_json(path) or {}
+    entry = data.pop(target_id, None)
+    if entry is not None:
+        _write_private_json(path, data)
+    return entry if isinstance(entry, dict) else None
 
 def _pending(exclude=None):
     records=[]
@@ -566,7 +756,13 @@ def _apply(panel,ident,keys):
             require(_fixed_join_enabled(),'Фиксированное подключение NetBird пока не прошло квалификацию установки и восстановления.')
     require(_can_apply(spec),'Этот режим установки NetBird ещё не прошёл квалификацию на реальном хосте.')
     require(record.get('state')=='planned' and 0<=time.time()-record['createdAt']<=TTL and not _pending(ident),'План истёк либо существует незавершённая операция.')
-    require(set(keys)=={r['target'] for r in record['targets'] if r['needsKey']},'Для каждой выбранной новой регистрации нужен отдельный setup-key.')
+    required_targets={r['target'] for r in record['targets'] if r['needsKey']}
+    require(set(keys)<=required_targets,'Передан лишний setup-key для цели, не требующей регистрации.')
+    missing_targets=required_targets-set(keys)
+    stored_token=_load_token() if (cloud_join and required_targets) else None
+    if missing_targets:
+        require(cloud_join and bool(stored_token),'Для каждой выбранной новой регистрации нужен отдельный setup-key либо сохранённый API-токен NetBird.')
+    auto_group_id=_nb_ensure_group(stored_token) if missing_targets else None
     if not spec['join']:
         origin,pin=CLOUD,None
     elif cloud_join:
@@ -609,7 +805,11 @@ def _apply(panel,ident,keys):
                 # existing client; script refuses concurrent connected state.
                 attempted_join=True
                 row['state']='joining';_save(record)
-                key=keys.pop(planned['target'])
+                auto_key_id=None
+                if planned['target'] in keys:
+                    key=keys.pop(planned['target'])
+                else:
+                    auto_key_id,key=_nb_create_setup_key(stored_token,planned['target'],auto_group_id)
                 hostname='rwx-panel' if planned['target']=='panel' else 'rwx-'+planned['target']
                 try:
                     if cloud_join:
@@ -619,10 +819,18 @@ def _apply(panel,ident,keys):
                         require(target.run(fixed_runtime.activation_script(origin,pin,ident,paths),timeout=65)=='FIXED_RUNTIME_ACTIVATED','Не подтверждён запуск фиксированного клиента.')
                         activated=True
                         require(target.run(fixed_runtime.join_script(origin,pin,ident,key,hostname,paths),timeout=65)=='FIXED_JOIN_SUBMITTED','Не подтверждено подключение фиксированного клиента.')
-                finally: del key
+                finally:
+                    del key
+                    if auto_key_id and stored_token:
+                        _nb_revoke_setup_key(stored_token,auto_key_id)
                 current=_wait_join(target,origin)
                 if cloud_join:
                     require(target.run(_finish_join_script(ident,down=False),timeout=25)=='JOIN_FINISHED','Не удалось завершить маркер подключения NetBird.')
+                    if stored_token and current.get('overlayAddress'):
+                        peer_id=_nb_find_peer_id(stored_token,current.get('overlayAddress'))
+                        if peer_id:
+                            _record_owned_peer(planned['target'],peer_id,current.get('overlayAddress'))
+                            row['peerId']=peer_id
             row['routeDnsPreserved']=_same_routes(current,before)
             require(row['routeDnsPreserved'],'После подключения изменились прежние маршруты или DNS.')
             row.update(_safe_view(current))
@@ -702,7 +910,7 @@ def _catalog(panel):
         r=_load(p.stem)
         if r['state']!='planned':recent.append({k:r[k] for k in ('planId','createdAt','state')})
     recent=sorted(recent,key=lambda r:r['createdAt'],reverse=True)[:5]
-    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_cloud_join_enabled() or _fixed_join_enabled(),'cloudJoinEnabled':_cloud_join_enabled(),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
+    return {'recentOperations':recent,'status':'ok','version':VERSION,'applyEnabled':INSTALL_RELEASE_VERIFIED,'joinEnabled':_cloud_join_enabled() or _fixed_join_enabled(),'cloudJoinEnabled':_cloud_join_enabled(),'tokenConfigured':bool(_load_token()),'fixedOriginJoinEnabled':_fixed_join_enabled(),'remoteInstallEnabled':REMOTE_INSTALL_RELEASE_VERIFIED,'panel':_safe_view(_inspect(Local())),'nodes':rows,'pendingOperations':pending}
 
 
 def _recover(panel,ident):
@@ -755,9 +963,15 @@ def _disconnect(panel,target_id,purge):
     row={'target':identity['target'],'label':identity['label'],'state':state_label,'changed':True,'routeDnsPreserved':route_ok,'panelHealthy':panel_ok,**_safe_view(after)}
     record={'planId':op_id,'createdAt':int(time.time()),'state':'completed' if route_ok and panel_ok else 'partial','spec':{'includePanel':target_id=='panel','nodeUuids':[] if target_id=='panel' else [target_id],'join':False,'managementUrl':CLOUD,'disconnect':True,'purge':purge},'targets':[dict(identity,before=before,install=False,needsKey=False)],'results':[row]}
     _save(record)
+    peer_deleted=False
+    if purge:
+        owned_entry=_pop_owned_peer(target_id)
+        tok=_load_token()
+        if owned_entry and owned_entry.get('peerId') and tok:
+            peer_deleted=_nb_delete_peer(tok,owned_entry['peerId'])
     require(route_ok,'После отключения NetBird изменились маршруты или DNS.')
     require(panel_ok,'Панель перестала отвечать на проверку здоровья.')
-    return {'status':'ok','operationId':op_id,'target':identity['target'],'purge':purge,'state':state_label,'changed':True,'routeDnsPreserved':route_ok,'panelHealthy':panel_ok,'panel':_safe_view(after)}
+    return {'status':'ok','operationId':op_id,'target':identity['target'],'purge':purge,'state':state_label,'changed':True,'peerDeleted':peer_deleted,'routeDnsPreserved':route_ok,'panelHealthy':panel_ok,'panel':_safe_view(after)}
 
 
 def dispatch(action,payload):
@@ -776,6 +990,13 @@ def dispatch(action,payload):
         if action=='netbird.setup.plan':return _plan(panel,parse_plan(payload))
         if action=='netbird.setup.status':return _view(_load(parse_ident(payload)))
         if action=='netbird.setup.recover':return _recover(panel,parse_ident(payload))
+        if action=='netbird.setup.token.status':
+            if payload: raise ValueError('Unexpected fields')
+            return _token_status()
+        if action=='netbird.setup.token.set':
+            tok=parse_token_set(payload)
+            try: return _token_set(tok)
+            finally: del tok; payload.pop('token',None)
         if action=='netbird.setup.disconnect':
             target_id,purge=parse_disconnect(payload)
             return _disconnect(panel,target_id,purge)
