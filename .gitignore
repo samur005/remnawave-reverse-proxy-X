@@ -19,3 +19,7 @@ changelog_draft.md
 api-1.yaml
 api-1.json
 .ssh-harness/
+
+# Python bytecode caches
+__pycache__/
+*.pyc
