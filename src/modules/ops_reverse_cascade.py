@@ -23,7 +23,8 @@ import ops_bridge as b
 # Deliberately separate feature gate until real integration/rollback passed.
 ACTIONS = frozenset({"tunnels.cascade.catalog", "tunnels.cascade.plan",
                      "tunnels.cascade.apply", "tunnels.cascade.status",
-                     "tunnels.cascade.recover"})
+                     "tunnels.cascade.recover",
+                     "tunnels.cascade.remove.plan", "tunnels.cascade.remove.apply"})
 SUPPORTED = ACTIONS
 STATE_DIR = Path("/var/lib/remnawave-maintenance/cascades")
 PLAN_TTL = 300
@@ -447,6 +448,32 @@ fi
 """)
 
 
+    def verify_removed(self, ports, markers, *, ident=None, side=None):
+        base = super().verify_removed(ports, markers)
+        if not ident or side not in ("entry", "exit"):
+            base["unitsGone"] = True
+            return base
+        p = _paths(ident); d = p["dir"]
+        unit = p["server"] if side == "entry" else p["client"]
+        user_check = f'if getent passwd {p["user"]} >/dev/null 2>&1; then printf "USER_PRESENT:%s\n" {p["user"]}; fi' if side == "entry" else ":"
+        out = self.run(f"""set -eu
+if [ -e /etc/systemd/system/{unit} ] || [ -L /etc/systemd/system/{unit} ] || [ "$(systemctl show -p LoadState --value {unit})" != not-found ]; then
+  printf 'UNIT_PRESENT:%s\n' {unit}
+fi
+if [ -e {d} ] || [ -L {d} ]; then
+  printf 'DIR_PRESENT:%s\n' {d}
+fi
+{user_check}
+printf 'VERIFY_DONE\n'
+""", timeout=20)
+        lines = [l.strip() for l in out.splitlines() if l.strip()]
+        leftovers = [l for l in lines if l.startswith(("UNIT_PRESENT:", "DIR_PRESENT:", "USER_PRESENT:"))]
+        base["unitsGone"] = len(leftovers) == 0
+        base["unitLeftovers"] = leftovers
+        base["allClean"] = bool(base["allClean"] and base["unitsGone"])
+        return base
+
+
 def preflight(panel, spec, ident, remote_factory=CascadeRemote):
     snap = snapshot(panel, spec)
     re = remote_factory(snap["entry"]["address"], snap["entry"]["configuredAddress"])
@@ -737,7 +764,7 @@ def dispatch(action,payload,*,directory=STATE_DIR,panel_factory=b.Panel,remote_f
             for node in cat["nodes"]:
                 node["sources"]=[h for h in node["sources"] if h["uuid"] not in managed_hosts]
                 node["sourceCount"]=len(node["sources"])
-            return {**cat,"pendingOperations":pending,"managedCascades":[_summary(d) for d in ops if d.get("status")=="ok"]}
+            return {**cat,"pendingOperations":pending,"managedCascades":[_summary(d) for d in ops if d.get("status") in ("ok","remove_intervention_required")]}
         if action in ("tunnels.cascade.status","tunnels.cascade.recover"):
             if set(payload)!={"operationId"} or not isinstance(payload["operationId"],str) or not ID.fullmatch(payload["operationId"]):
                 raise ValueError("Invalid operation ID")
@@ -748,6 +775,38 @@ def dispatch(action,payload,*,directory=STATE_DIR,panel_factory=b.Panel,remote_f
             j=Journal(directory/("operation-"+d["id"]+".json"),d)
             success=j.rollback(panel,remote_factory)
             return {"status":"ok" if success else "error","operationId":d["id"],"rollback":j.data["status"]}
+        if action=="tunnels.cascade.remove.plan":
+            if set(payload)!={"operationId"} or not isinstance(payload["operationId"],str) or not ID.fullmatch(payload["operationId"]):
+                raise ValueError("Invalid operation ID")
+            d=next((v for v in ops if v["id"]==payload["operationId"]),None)
+            require(d,"Журнал каскада не найден.")
+            return b.plan_remove(panel,directory,d,"reverse")
+        if action=="tunnels.cascade.remove.apply":
+            if set(payload)!={"planId"} or not isinstance(payload["planId"],str) or not ID.fullmatch(payload["planId"]):
+                raise ValueError("Invalid plan ID")
+            op_id=b._consume_remove_plan(directory,payload["planId"],"reverse")
+            d=next((v for v in ops if v["id"]==op_id),None)
+            require(d,"Журнал каскада не найден.")
+            def _cleanup_remote(item, rf):
+                rf(item["address"],item["configuredAddress"]).cleanup(
+                    item["operationId"],item["side"],validate_spec(item["spec"]),entry_ip=item["entryIp"])
+            def _verify_remote(rem, op_ident, info):
+                sides=sorted(info.get("sides") or [])
+                if not sides:
+                    return rem.verify_removed(sorted(info["ports"]),sorted(info["markers"]))
+                merged={"firewallMarkersGone":True,"unitsGone":True,"openPorts":[],"portsClosed":{},"unitLeftovers":[],"allClean":True}
+                for side in sides:
+                    v=rem.verify_removed(sorted(info["ports"]),sorted(info["markers"]),ident=op_ident,side=side)
+                    merged["firewallMarkersGone"]=merged["firewallMarkersGone"] and v.get("firewallMarkersGone",True)
+                    merged["unitsGone"]=merged["unitsGone"] and v.get("unitsGone",True)
+                    merged["openPorts"]=sorted(set(merged["openPorts"])|set(v.get("openPorts",[])))
+                    merged["portsClosed"].update(v.get("portsClosed",{}))
+                    merged["unitLeftovers"].extend(v.get("unitLeftovers",[]))
+                    merged["allClean"]=merged["allClean"] and v.get("allClean",False)
+                return merged
+            return b.apply_remove(panel,directory,directory/("operation-"+d["id"]+".json"),d,"reverse",
+                                  remote_factory=remote_factory,backup_create=backup_create,
+                                  remote_cleanup=_cleanup_remote,remote_verify=_verify_remote)
         require(not pending,"Сначала восстановите незавершённую операцию каскада.")
         if action=="tunnels.cascade.plan":
             spec=validate_spec(payload); ident=uuid.uuid4().hex

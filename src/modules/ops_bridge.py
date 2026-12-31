@@ -27,7 +27,7 @@ import uuid
 
 import ops_backup_checker
 
-SUPPORTED = {"bridge.catalog", "bridge.plan", "bridge.apply", "bridge.recover"}
+SUPPORTED = {"bridge.catalog", "bridge.plan", "bridge.apply", "bridge.recover", "bridge.remove.plan", "bridge.remove.apply"}
 RR_DIR = Path("/usr/local/remnawave_reverse")
 STATE_DIR = Path("/var/lib/remnawave-maintenance/bridges")
 MAX_BODY = 24 * 1024 * 1024
@@ -536,6 +536,45 @@ curl -4fsS --socks5-hostname 127.0.0.1:{socks_port} --connect-timeout 5 --max-ti
 '''
         require(self.run(script,timeout=35)==expected,"Тест Xray не подтвердил ожидаемый внешний IP.")
 
+    def verify_removed(self, ports, markers):
+        clean_ports = sorted({portnum(p) for p in ports})
+        clean_markers = []
+        for m in sorted(set(markers)):
+            require(isinstance(m, str) and re.fullmatch(r"rwx-bridge-[a-f0-9]{32}-(entry|exit-tcp|exit-udp)", m), "Некорректный маркер firewall.")
+            clean_markers.append(m)
+        marker_checks = "\n".join(
+            f'if printf "%s\n" "$rules" | grep -Fq -- {shlex.quote(m)}; then printf "MARKER_PRESENT:%s\n" {shlex.quote(m)}; fi'
+            for m in clean_markers
+        )
+        port_checks = "\n".join(
+            f'''if [ -n "$(ss -H -lntu 'sport = :{p}')" ]; then open_ports="$open_ports {p}"; fi'''
+            for p in clean_ports
+        )
+        script = f"""set -eu
+rules=$(LC_ALL=C ufw status numbered)
+{marker_checks}
+open_ports=""
+for attempt in 1 2 3; do
+  open_ports=""
+{port_checks}
+  [ -z "$open_ports" ] && break
+  [ "$attempt" -lt 3 ] && sleep 1
+done
+for p in $open_ports; do printf 'PORT_OPEN:%s\n' "$p"; done
+printf 'VERIFY_DONE\n'
+"""
+        out = self.run(script, timeout=30)
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        remaining_markers = [l.split(":", 1)[1] for l in lines if l.startswith("MARKER_PRESENT:")]
+        open_ports = [int(l.split(":", 1)[1]) for l in lines if l.startswith("PORT_OPEN:") and l.split(":", 1)[1].isdigit()]
+        return {
+            "firewallMarkersGone": len(remaining_markers) == 0,
+            "remainingMarkers": remaining_markers,
+            "portsClosed": {str(p): (p not in open_ports) for p in clean_ports},
+            "openPorts": open_ports,
+            "allClean": len(remaining_markers) == 0 and len(open_ports) == 0,
+        }
+
 
 def catalog(panel):
     nodes=panel.nodes(); hosts=panel.hosts(); squads=panel.squads()
@@ -817,53 +856,620 @@ def apply(panel,spec,snap,egress,rem_entry,rem_exit,journal,backup_create=None,r
         return {"status":"error","operationId":ident,"stage":stage,"message":message,"rollback": "complete" if rolled else "manual_required"}
 
 
+MANAGED_TAG_PREFIXES = ("RWX_BRIDGE_", "RWX_CASCADE_", "RWX_DIRECT_")
+
+
+def _profile_delta(old_cfg, new_cfg):
+    old_in_tags = {i.get("tag") for i in old_cfg.get("inbounds", []) if isinstance(i, dict)}
+    added_inbounds = [i for i in new_cfg.get("inbounds", []) if isinstance(i, dict) and i.get("tag") not in old_in_tags]
+    old_out_tags = {o.get("tag") for o in old_cfg.get("outbounds", []) if isinstance(o, dict)}
+    added_outbounds = [o for o in new_cfg.get("outbounds", []) if isinstance(o, dict) and o.get("tag") not in old_out_tags]
+    for obj in added_inbounds + added_outbounds:
+        tag = obj.get("tag")
+        require(isinstance(tag, str) and tag.startswith(MANAGED_TAG_PREFIXES), "Некорректный тег каскада в журнале профиля.")
+    our_in_tags = {i["tag"] for i in added_inbounds}
+    our_out_tags = {o["tag"] for o in added_outbounds}
+    old_rules = (old_cfg.get("routing") or {}).get("rules") or []
+    new_rules = (new_cfg.get("routing") or {}).get("rules") or []
+    added_rules = [
+        rule for rule in new_rules
+        if isinstance(rule, dict) and rule not in old_rules and (
+            rule.get("outboundTag") in our_out_tags or
+            any(t in our_in_tags for t in (rule.get("inboundTag") or []))
+        )
+    ]
+    created_routing = ("routing" not in old_cfg) and ("routing" in new_cfg)
+    return added_inbounds, added_outbounds, added_rules, created_routing
+
+
+def _rule_touches_tags(rule, in_tags, out_tags):
+    if not isinstance(rule, dict):
+        return False
+    if rule.get("outboundTag") in out_tags:
+        return True
+    inb = rule.get("inboundTag")
+    return isinstance(inb, list) and any(t in in_tags for t in inb)
+
+
+def _inspect_profile_item(panel, item):
+    prof = panel.profile(item["uuid"])
+    if prof is None:
+        return "already_removed", "", None
+    current = prof.get("config")
+    if not isinstance(current, dict) or not isinstance(current.get("inbounds"), list) or not isinstance(current.get("outbounds"), list):
+        return "intervention_required", "Некорректная конфигурация профиля; требуется вмешательство.", None
+    try:
+        added_inbounds, added_outbounds, added_rules, created_routing = _profile_delta(item["old"], item["new"])
+    except BridgeError as exc:
+        return "intervention_required", str(exc) + " Требуется вмешательство.", None
+    our_in_tags = {i["tag"] for i in added_inbounds}
+    our_out_tags = {o["tag"] for o in added_outbounds}
+    present_in_tags = set()
+    for added_in in added_inbounds:
+        tag = added_in["tag"]
+        matches = [i for i in current["inbounds"] if isinstance(i, dict) and i.get("tag") == tag]
+        if len(matches) > 1:
+            return "intervention_required", f"Обнаружены дубликаты инбаунда {tag}; требуется вмешательство.", None
+        if len(matches) == 1:
+            if matches[0] != added_in:
+                return "intervention_required", f"Инбаунд {tag} был изменён вручную после создания каскада; требуется вмешательство.", None
+            present_in_tags.add(tag)
+    present_out_tags = set()
+    for added_out in added_outbounds:
+        tag = added_out["tag"]
+        matches = [o for o in current["outbounds"] if isinstance(o, dict) and o.get("tag") == tag]
+        if len(matches) > 1:
+            return "intervention_required", f"Обнаружены дубликаты аутбаунда {tag}; требуется вмешательство.", None
+        if len(matches) == 1:
+            if matches[0] != added_out:
+                return "intervention_required", f"Аутбаунд {tag} был изменён вручную после создания каскада; требуется вмешательство.", None
+            present_out_tags.add(tag)
+    cur_rules = (current.get("routing") or {}).get("rules") or []
+    present_rules = []
+    for rule in cur_rules:
+        if _rule_touches_tags(rule, our_in_tags, our_out_tags):
+            if rule not in added_rules:
+                return "intervention_required", "Правило маршрутизации каскада было изменено вручную; требуется вмешательство.", None
+            present_rules.append(rule)
+    if not present_in_tags and not present_out_tags and not present_rules:
+        return "already_removed", "", None
+    try:
+        profile_exclusive(panel, item["uuid"], item["nodeUuid"])
+    except BridgeError as exc:
+        return "intervention_required", str(exc) + " Требуется вмешательство.", None
+    patched = copy.deepcopy(current)
+    patched["inbounds"] = [i for i in patched["inbounds"] if not (isinstance(i, dict) and i.get("tag") in present_in_tags)]
+    patched["outbounds"] = [o for o in patched["outbounds"] if not (isinstance(o, dict) and o.get("tag") in present_out_tags)]
+    if present_rules and isinstance(patched.get("routing"), dict) and isinstance(patched["routing"].get("rules"), list):
+        remaining = list(patched["routing"]["rules"])
+        for rule in added_rules:
+            if rule in remaining:
+                remaining.remove(rule)
+        patched["routing"]["rules"] = remaining
+        if created_routing and patched["routing"] == {"rules": []}:
+            del patched["routing"]
+    return "will_remove", "", patched
+
+
+def _inspect_assignment_item(panel, item):
+    added = set(item["new"].get("activeInbounds", [])) - set(item["old"].get("activeInbounds", []))
+    if len(added) != 1:
+        return "intervention_required", "Некорректная запись назначения ноды в журнале; требуется вмешательство.", None
+    inb_uuid = next(iter(added))
+    node = panel.node(item["uuid"])
+    if node is None:
+        return "already_removed", "", None
+    cur = assignment(node)
+    if inb_uuid not in cur["activeInbounds"]:
+        return "already_removed", "", None
+    if cur["activeConfigProfileUuid"] != item["old"].get("activeConfigProfileUuid"):
+        return "intervention_required", "Нода переключена на другой профиль конфигурации; требуется вмешательство.", None
+    target = {
+        "activeConfigProfileUuid": cur["activeConfigProfileUuid"],
+        "activeInbounds": sorted(x for x in cur["activeInbounds"] if x != inb_uuid),
+    }
+    return "will_remove", "", target
+
+
+def _inspect_membership_item(panel, item):
+    added = set(item["new"]) - set(item["old"])
+    if len(added) != 1:
+        return "intervention_required", "Некорректная запись состава сквада в журнале; требуется вмешательство.", None
+    inb_uuid = next(iter(added))
+    cur = panel.squad(item["uuid"])
+    if cur is None:
+        return "already_removed", "", None
+    current = ids(cur["inbounds"])
+    if inb_uuid not in current:
+        return "already_removed", "", None
+    target = sorted(x for x in current if x != inb_uuid)
+    return "will_remove", "", target
+
+
+def _inspect_created_item(panel, item):
+    kind = item["kind"]
+    ident = item.get("id")
+    try:
+        if kind == "host" and ident:
+            current = panel.host(ident)
+        elif kind == "squad" and ident:
+            current = panel.squad(ident)
+        else:
+            current = lookup_named(panel, kind, item["name"])
+    except BridgeError as exc:
+        return "intervention_required", str(exc) + " Требуется вмешательство.", None
+    if current is None:
+        return "already_removed", "", None
+    if kind == "user":
+        if current.get("username") != item["name"] or current.get("description") != item["description"]:
+            return "intervention_required", "Служебный пользователь был изменён вручную; требуется вмешательство.", None
+    elif kind == "squad":
+        if current.get("name") != item["name"]:
+            return "intervention_required", "Служебный сквад был изменён вручную; требуется вмешательство.", None
+    elif kind == "host":
+        if current.get("remark") not in (item["name"], item.get("finalRemark")) or current.get("inbound", {}).get("configProfileInboundUuid") != item["inbound"]:
+            return "intervention_required", "Хост каскада был изменён вручную; требуется вмешательство.", None
+    return "will_remove", "", current
+
+
+def _item_label(item):
+    kind = item["kind"]
+    if kind == "host":
+        return f"Хост подписки: {item.get('finalRemark') or item.get('name', '')}"
+    if kind == "membership":
+        return f"Доступ сквада {str(item.get('uuid', ''))[:8]} к инбаунду каскада"
+    if kind == "assignment":
+        return f"Назначение инбаунда на ноде {str(item.get('uuid', ''))[:8]}"
+    if kind == "profile":
+        try:
+            inbs, outs, _, _ = _profile_delta(item["old"], item["new"])
+            tags = [x["tag"] for x in inbs + outs]
+        except Exception:
+            tags = []
+        tag_text = ", ".join(tags) if tags else str(item.get("uuid", ""))[:8]
+        return f"Профиль Xray ({tag_text})"
+    if kind == "squad":
+        return f"Служебный сквад: {item.get('name', '')}"
+    if kind == "user":
+        return f"Служебный пользователь: {item.get('name', '')}"
+    if kind == "firewall":
+        return f"Правило firewall {item.get('port')}/{item.get('proto')} ({item.get('comment')}) на {item.get('address')}"
+    if kind == "entry_server":
+        return f"SSH-сервер обратного туннеля и пользователь на {item.get('address')}"
+    if kind == "exit_client":
+        return f"SSH-клиент обратного туннеля на {item.get('address')}"
+    if kind == "exit_key":
+        return f"SSH-ключи обратного туннеля на {item.get('address')}"
+    return f"Объект {kind}"
+
+
+def _active_undo_items(journal_data):
+    return [item for item in reversed(journal_data.get("undo", [])) if not item.get("undone")]
+
+
+def plan_remove(panel, directory, journal_data, kind):
+    require(journal_data.get("status") in ("ok", "remove_intervention_required"),
+            "Удалить можно только завершённый каскад.")
+    items = []
+    interventions = 0
+    for item in _active_undo_items(journal_data):
+        ikind = item["kind"]
+        if ikind in ("host", "squad", "user"):
+            state, reason, _ = _inspect_created_item(panel, item)
+        elif ikind == "membership":
+            state, reason, _ = _inspect_membership_item(panel, item)
+        elif ikind == "assignment":
+            state, reason, _ = _inspect_assignment_item(panel, item)
+        elif ikind == "profile":
+            state, reason, _ = _inspect_profile_item(panel, item)
+        elif ikind in ("firewall", "entry_server", "exit_client", "exit_key"):
+            state, reason = ("already_removed" if item.get("removed") else "will_remove"), ""
+        else:
+            state, reason = "intervention_required", "Неизвестный объект в журнале; требуется вмешательство."
+        if state == "intervention_required":
+            interventions += 1
+        entry = {"kind": ikind, "label": _item_label(item), "state": state}
+        if reason:
+            entry["reason"] = reason
+        items.append(entry)
+    plan_id = uuid.uuid4().hex
+    for old in directory.glob("remove-plan-*.json"):
+        if old.stat().st_mtime < time.time() - PLAN_TTL * 2:
+            old.unlink(missing_ok=True)
+    write_state(directory / ("remove-plan-" + plan_id + ".json"), {
+        "id": plan_id,
+        "operationId": journal_data["id"],
+        "kind": kind,
+        "createdAt": time.time(),
+    })
+    return {
+        "status": "ok",
+        "planId": plan_id,
+        "expiresIn": PLAN_TTL,
+        "operationId": journal_data["id"],
+        "kind": kind,
+        "remark": journal_data.get("spec", {}).get("remark"),
+        "hostUuid": journal_data.get("hostUuid"),
+        "items": items,
+        "interventionCount": interventions,
+        "willArchive": True,
+        "message": (
+            "Перед удалением будет выполнен проверенный бэкап БД. Обнаружены изменённые вручную объекты: они будут пропущены."
+            if interventions else
+            "Перед удалением будет выполнен проверенный бэкап БД. Все объекты каскада будут удалены, журнал перенесён в архив."
+        ),
+    }
+
+
+def archive_journal(directory, journal_path, data):
+    archive_dir = Path(directory) / "archive"
+    archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    st = archive_dir.lstat()
+    require(stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode) and st.st_uid == os.geteuid() and not (st.st_mode & 0o077),
+            "Некорректный каталог архива журналов.")
+    ts = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    archive_name = f"operation-{data['id']}-removed-{ts}.json"
+    archive_path = archive_dir / archive_name
+    write_state(archive_path, data)
+    Path(journal_path).unlink(missing_ok=True)
+    return archive_name
+
+
+def _verify_panel_removed(panel, active_items):
+    details = []
+    clean = True
+    for item in active_items:
+        ikind = item["kind"]
+        if ikind in ("host", "squad", "user"):
+            state, reason, _ = _inspect_created_item(panel, item)
+        elif ikind == "membership":
+            state, reason, _ = _inspect_membership_item(panel, item)
+        elif ikind == "assignment":
+            state, reason, _ = _inspect_assignment_item(panel, item)
+        elif ikind == "profile":
+            state, reason, _ = _inspect_profile_item(panel, item)
+        else:
+            continue
+        ok = (state == "already_removed")
+        if not ok:
+            clean = False
+        details.append({
+            "kind": ikind,
+            "label": _item_label(item),
+            "clean": ok,
+            **({"reason": reason or "Объект всё ещё присутствует в панели."} if not ok else {}),
+        })
+    return clean, details
+
+
+def apply_remove(panel, directory, journal_path, journal_data, kind, *,
+                 remote_factory=Remote, backup_create=None, remote_cleanup=None, remote_verify=None):
+    require(journal_data.get("status") in ("ok", "remove_intervention_required"),
+            "Удалить можно только завершённый каскад.")
+    ident = journal_data["id"]
+    backup = (backup_create or (lambda: ops_backup_checker.dispatch("backup.create", {})))()
+    require(backup.get("status") == "ok" and backup.get("pgRestoreList") is True,
+            "Резервная копия не прошла проверку; изменений нет.")
+    backup_id = backup.get("backup", {}).get("id")
+    journal_data["removeBackupId"] = backup_id
+    write_state(journal_path, journal_data)
+
+    active_items = _active_undo_items(journal_data)
+
+    # Hide unmodified host first before detaching squads/inbounds.
+    for item in active_items:
+        if item["kind"] != "host":
+            continue
+        state, _, current = _inspect_created_item(panel, item)
+        if state == "will_remove" and current and (current.get("isDisabled") is not True or current.get("isHidden") is not True):
+            try:
+                panel.request("PATCH", "hosts", {"uuid": uid(current["uuid"]), "isDisabled": True, "isHidden": True})
+            except Exception:
+                pass
+
+    results = []
+    has_intervention = False
+    for item in active_items:
+        ikind = item["kind"]
+        label_text = _item_label(item)
+        try:
+            if ikind in ("host", "squad", "user"):
+                state, reason, current = _inspect_created_item(panel, item)
+                if state == "already_removed":
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "already_removed", "verified": True})
+                elif state == "intervention_required":
+                    has_intervention = True
+                    results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False, "reason": reason})
+                else:
+                    clean_created(panel, item)
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "removed", "verified": True})
+            elif ikind == "membership":
+                state, reason, target = _inspect_membership_item(panel, item)
+                if state == "already_removed":
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "already_removed", "verified": True})
+                elif state == "intervention_required":
+                    has_intervention = True
+                    results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False, "reason": reason})
+                else:
+                    panel.request("PATCH", "internal-squads", {"uuid": item["uuid"], "inbounds": target})
+                    require(ids(panel.squad(item["uuid"])["inbounds"]) == target, "Не удалось обновить состав сквада.")
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "removed", "verified": True})
+            elif ikind == "assignment":
+                state, reason, target = _inspect_assignment_item(panel, item)
+                if state == "already_removed":
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "already_removed", "verified": True})
+                elif state == "intervention_required":
+                    has_intervention = True
+                    results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False, "reason": reason})
+                else:
+                    set_assignment(panel, item["uuid"], target)
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "removed", "verified": True})
+            elif ikind == "profile":
+                state, reason, patched = _inspect_profile_item(panel, item)
+                if state == "already_removed":
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "already_removed", "verified": True})
+                elif state == "intervention_required":
+                    has_intervention = True
+                    results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False, "reason": reason})
+                else:
+                    panel.request("PATCH", "config-profiles", {"uuid": item["uuid"], "config": patched})
+                    require(panel.profile(item["uuid"])["config"] == patched, "Не удалось обновить профиль.")
+                    item["removed"] = True
+                    results.append({"kind": ikind, "label": label_text, "status": "removed", "verified": True})
+            elif ikind == "firewall":
+                remote_factory(item["address"], item.get("configuredAddress")).firewall(
+                    item["port"], item["source"], item["proto"], item["comment"], delete=True
+                )
+                was_removed = bool(item.get("removed"))
+                item["removed"] = True
+                results.append({"kind": ikind, "label": label_text, "status": "already_removed" if was_removed else "removed", "verified": True})
+            elif ikind in ("entry_server", "exit_client", "exit_key"):
+                require(remote_cleanup is not None, "Нет обработчика очистки обратного туннеля.")
+                remote_cleanup(item, remote_factory)
+                was_removed = bool(item.get("removed"))
+                item["removed"] = True
+                results.append({"kind": ikind, "label": label_text, "status": "already_removed" if was_removed else "removed", "verified": True})
+            else:
+                has_intervention = True
+                results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False,
+                                "reason": "Неизвестный шаг журнала; требуется вмешательство."})
+        except Exception as exc:
+            has_intervention = True
+            msg = str(exc) if isinstance(exc, BridgeError) else "Ошибка при удалении объекта; требуется вмешательство."
+            results.append({"kind": ikind, "label": label_text, "status": "intervention_required", "verified": False, "reason": msg})
+        write_state(journal_path, journal_data)
+
+    # Post-removal verification
+    panel_clean, panel_details = _verify_panel_removed(panel, active_items)
+    fw_clean = True
+    units_clean = True
+    ports_clean = True
+    remote_details = []
+
+    targets = {}
+    spec = journal_data.get("spec") or {}
+    for item in active_items:
+        if item["kind"] == "firewall":
+            key = (item["address"], item.get("configuredAddress"))
+            t = targets.setdefault(key, {"ports": set(), "markers": set(), "sides": set()})
+            t["ports"].add(item["port"])
+            t["markers"].add(item["comment"])
+        elif item["kind"] in ("entry_server", "exit_client", "exit_key"):
+            key = (item["address"], item.get("configuredAddress"))
+            t = targets.setdefault(key, {"ports": set(), "markers": set(), "sides": set()})
+            t["sides"].add(item["side"])
+            if item["side"] == "entry":
+                for k in ("clientPort", "sshPort", "tunnelPort"):
+                    if k in spec:
+                        t["ports"].add(spec[k])
+            elif item["side"] == "exit" and "bridgePort" in spec:
+                t["ports"].add(spec["bridgePort"])
+
+    for (addr, conf_addr), info in targets.items():
+        try:
+            rem = remote_factory(addr, conf_addr)
+            if remote_verify is not None:
+                v = remote_verify(rem, ident, info)
+            else:
+                v = rem.verify_removed(sorted(info["ports"]), sorted(info["markers"]))
+            if not v.get("firewallMarkersGone", True):
+                fw_clean = False
+            if not v.get("unitsGone", True):
+                units_clean = False
+            if v.get("openPorts"):
+                ports_clean = False
+            remote_details.append({"address": addr, **v})
+        except Exception as exc:
+            fw_clean = False
+            units_clean = False
+            ports_clean = False
+            msg = str(exc) if isinstance(exc, BridgeError) else "Не удалось проверить удалённую ноду после удаления."
+            remote_details.append({"address": addr, "allClean": False, "error": msg})
+
+    all_clean = (not has_intervention) and panel_clean and fw_clean and units_clean and ports_clean
+    verification = {
+        "panelClean": panel_clean,
+        "firewallMarkersGone": fw_clean,
+        "unitsGone": units_clean,
+        "portsClosed": ports_clean,
+        "allClean": all_clean,
+        "panelDetails": panel_details,
+        "remoteDetails": remote_details,
+    }
+
+    if all_clean:
+        journal_data.update({
+            "status": "removed",
+            "stage": "removed",
+            "removedAt": time.time(),
+            "removeVerification": verification,
+        })
+        archive_file = archive_journal(directory, journal_path, journal_data)
+        return {
+            "status": "ok",
+            "operationId": ident,
+            "kind": kind,
+            "remark": spec.get("remark"),
+            "backupId": backup_id,
+            "archived": True,
+            "archiveFile": archive_file,
+            "items": results,
+            "verification": verification,
+        }
+
+    journal_data.update({
+        "status": "remove_intervention_required",
+        "stage": "remove_intervention_required",
+        "removeVerification": verification,
+    })
+    write_state(journal_path, journal_data)
+    return {
+        "status": "intervention_required",
+        "operationId": ident,
+        "kind": kind,
+        "remark": spec.get("remark"),
+        "backupId": backup_id,
+        "archived": False,
+        "items": results,
+        "verification": verification,
+        "message": "Требуется вмешательство: часть объектов изменена вручную или не подтверждена как удалённая.",
+    }
+
+
+def _consume_remove_plan(directory, plan_id, expected_kind):
+    if not isinstance(plan_id, str) or not IDENT.fullmatch(plan_id):
+        raise ValueError("Invalid plan ID")
+    path = Path(directory) / ("remove-plan-" + plan_id + ".json")
+    raw = read_private(path)
+    require(raw, "План удаления не найден. Запустите проверку удаления снова.")
+    plan = json.loads(raw)
+    path.unlink()
+    require(plan.get("id") == plan_id and plan.get("kind") == expected_kind and 0 <= time.time() - plan.get("createdAt", 0) <= PLAN_TTL,
+            "Срок плана удаления истёк. Запустите проверку снова.")
+    op_id = plan.get("operationId")
+    require(isinstance(op_id, str) and IDENT.fullmatch(op_id), "Некорректный идентификатор операции в плане удаления.")
+    return op_id
+
+
+def _load_operations(directory):
+    out = []
+    for path in sorted(Path(directory).glob("operation-*.json")):
+        raw = read_private(path)
+        require(raw, "Журнал моста недоступен. Не создавайте новый мост до проверки журнала.")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise BridgeError("Журнал моста повреждён; нужна ручная проверка.") from None
+        require(isinstance(data, dict) and IDENT.fullmatch(str(data.get("id", ""))), "Некорректный журнал моста.")
+        out.append((path, data))
+    return out
+
+
 def pending_operations(directory):
-    result=[]
-    for path in sorted(directory.glob("operation-*.json")):
-        raw=read_private(path)
-        require(raw,"Журнал моста недоступен. Не создавайте новый мост до проверки журнала.")
-        try: data=json.loads(raw)
-        except ValueError: raise BridgeError("Журнал моста повреждён; нужна ручная проверка.") from None
-        require(isinstance(data,dict) and IDENT.fullmatch(str(data.get("id",""))),"Некорректный журнал моста.")
-        if data.get("status") in ("applying","rollback_failed") and IDENT.fullmatch(str(data.get("id",""))):
-            result.append({"id":data["id"],"stage":data.get("stage","unknown")})
+    result = []
+    for _, data in _load_operations(directory):
+        if data.get("status") in ("applying", "rollback_failed") and IDENT.fullmatch(str(data.get("id", ""))):
+            result.append({"id": data["id"], "stage": data.get("stage", "unknown")})
     return result
 
 
-def dispatch(action,payload):
-    if action not in SUPPORTED or not isinstance(payload,dict): raise ValueError("Invalid bridge action")
+def managed_operations(directory):
+    result = []
+    for _, data in _load_operations(directory):
+        if data.get("status") in ("ok", "remove_intervention_required"):
+            result.append({
+                "operationId": data["id"],
+                "remark": data.get("spec", {}).get("remark"),
+                "stage": data.get("stage"),
+                "status": data.get("status"),
+                "hostUuid": data.get("hostUuid"),
+                "mode": data.get("spec", {}).get("mode", "bridge"),
+            })
+    return result
+
+
+def dispatch(action, payload, *, directory=None, panel_factory=None, remote_factory=None, backup_create=None):
+    if action not in SUPPORTED or not isinstance(payload, dict):
+        raise ValueError("Invalid bridge action")
     try:
-        directory=STATE_DIR; directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-        panel=Panel()
-        if action=="bridge.catalog":
-            if payload: raise ValueError("Unexpected payload")
-            return {**catalog(panel),"pendingOperations":pending_operations(directory)}
-        if action=="bridge.recover":
-            if set(payload)!={"operationId"} or not isinstance(payload["operationId"],str) or not IDENT.fullmatch(payload["operationId"]): raise ValueError("Invalid operation ID")
-            path=directory/("operation-"+payload["operationId"]+".json"); raw=read_private(path)
-            require(raw,"Журнал операции не найден.")
-            j=Journal(path,json.loads(raw)); require(j.data["id"]==payload["operationId"] and j.data["status"] in ("applying","rollback_failed"),"Нет незавершённой операции для восстановления.")
-            return {"status":"ok" if j.rollback(panel) else "error","operationId":j.data["id"],"rollback":j.data["status"]}
-        require(not pending_operations(directory),"Сначала восстановите незавершённую операцию моста.")
-        if action=="bridge.plan":
-            spec=validate_spec(payload); snap,egress,_,_=preflight(panel,spec)
-            plan_id=uuid.uuid4().hex; plan_path=directory/("plan-"+plan_id+".json")
+        directory = Path(STATE_DIR if directory is None else directory)
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        pf = Panel if panel_factory is None else panel_factory
+        rf = Remote if remote_factory is None else remote_factory
+        panel = pf()
+        if action == "bridge.catalog":
+            if payload:
+                raise ValueError("Unexpected payload")
+            return {
+                **catalog(panel),
+                "pendingOperations": pending_operations(directory),
+                "managedBridges": managed_operations(directory),
+            }
+        if action == "bridge.recover":
+            if set(payload) != {"operationId"} or not isinstance(payload["operationId"], str) or not IDENT.fullmatch(payload["operationId"]):
+                raise ValueError("Invalid operation ID")
+            path = directory / ("operation-" + payload["operationId"] + ".json")
+            raw = read_private(path)
+            require(raw, "Журнал операции не найден.")
+            j = Journal(path, json.loads(raw))
+            require(j.data["id"] == payload["operationId"] and j.data["status"] in ("applying", "rollback_failed"),
+                    "Нет незавершённой операции для восстановления.")
+            return {"status": "ok" if j.rollback(panel, rf) else "error", "operationId": j.data["id"], "rollback": j.data["status"]}
+        if action == "bridge.remove.plan":
+            if set(payload) != {"operationId"} or not isinstance(payload["operationId"], str) or not IDENT.fullmatch(payload["operationId"]):
+                raise ValueError("Invalid operation ID")
+            path = directory / ("operation-" + payload["operationId"] + ".json")
+            raw = read_private(path)
+            require(raw, "Журнал моста не найден.")
+            data = json.loads(raw)
+            require(data.get("id") == payload["operationId"], "Некорректный журнал моста.")
+            return plan_remove(panel, directory, data, "bridge")
+        if action == "bridge.remove.apply":
+            if set(payload) != {"planId"} or not isinstance(payload["planId"], str) or not IDENT.fullmatch(payload["planId"]):
+                raise ValueError("Invalid plan ID")
+            op_id = _consume_remove_plan(directory, payload["planId"], "bridge")
+            path = directory / ("operation-" + op_id + ".json")
+            raw = read_private(path)
+            require(raw, "Журнал моста не найден.")
+            data = json.loads(raw)
+            require(data.get("id") == op_id, "Некорректный журнал моста.")
+            return apply_remove(panel, directory, path, data, "bridge", remote_factory=rf, backup_create=backup_create)
+        require(not pending_operations(directory), "Сначала восстановите незавершённую операцию моста.")
+        if action == "bridge.plan":
+            spec = validate_spec(payload)
+            snap, egress, _, _ = preflight(panel, spec) if remote_factory is None else preflight(panel, spec, rf)
+            plan_id = uuid.uuid4().hex
+            plan_path = directory / ("plan-" + plan_id + ".json")
             # Keep only bounded recent preflights; no secrets are stored in plan.
             for old in directory.glob("plan-*.json"):
-                if old.stat().st_mtime < time.time()-PLAN_TTL*2: old.unlink(missing_ok=True)
-            write_state(plan_path,{"id":plan_id,"createdAt":time.time(),"spec":spec,"digest":digest(snap),"egress":egress})
-            return {"status":"ok","planId":plan_id,"expiresIn":PLAN_TTL,"entry":snap["entry"]["name"],"exit":snap["exit"]["name"],"entryIpv4":snap["entry"]["address"],"exitIpv4":snap["exit"]["address"],
-                    "clientPort":spec["clientPort"],"bridgePort":spec["bridgePort"],"squads":[s["name"] for s in snap["squads"]],"remark":spec["remark"],"mode":spec["mode"]}
-        if set(payload)!={"planId"} or not isinstance(payload["planId"],str) or not IDENT.fullmatch(payload["planId"]): raise ValueError("Invalid plan ID")
-        path=directory/("plan-"+payload["planId"]+".json"); raw=read_private(path)
-        require(raw,"Проверку нужно выполнить снова.")
-        plan=json.loads(raw); path.unlink()  # single use (including failed apply)
-        require(plan["id"]==payload["planId"] and 0<=time.time()-plan["createdAt"]<=PLAN_TTL,"Срок проверки истёк.")
-        spec=validate_spec(plan["spec"]); snap,egress,re,rx=preflight(panel,spec)
-        require(digest(snap)==plan["digest"] and egress==plan["egress"],"Ноды, профили, сквады или внешний IP изменились. Проверьте заново.")
-        operation_id=uuid.uuid4().hex
-        j=Journal(directory/("operation-"+operation_id+".json"),{"id":operation_id,"status":"applying","stage":"preflight","spec":spec,"undo":[]})
+                if old.stat().st_mtime < time.time() - PLAN_TTL * 2:
+                    old.unlink(missing_ok=True)
+            write_state(plan_path, {"id": plan_id, "createdAt": time.time(), "spec": spec, "digest": digest(snap), "egress": egress})
+            return {"status": "ok", "planId": plan_id, "expiresIn": PLAN_TTL, "entry": snap["entry"]["name"], "exit": snap["exit"]["name"],
+                    "entryIpv4": snap["entry"]["address"], "exitIpv4": snap["exit"]["address"],
+                    "clientPort": spec["clientPort"], "bridgePort": spec["bridgePort"], "squads": [s["name"] for s in snap["squads"]],
+                    "remark": spec["remark"], "mode": spec["mode"]}
+        if set(payload) != {"planId"} or not isinstance(payload["planId"], str) or not IDENT.fullmatch(payload["planId"]):
+            raise ValueError("Invalid plan ID")
+        path = directory / ("plan-" + payload["planId"] + ".json")
+        raw = read_private(path)
+        require(raw, "Проверку нужно выполнить снова.")
+        plan = json.loads(raw)
+        path.unlink()  # single use (including failed apply)
+        require(plan["id"] == payload["planId"] and 0 <= time.time() - plan["createdAt"] <= PLAN_TTL, "Срок проверки истёк.")
+        spec = validate_spec(plan["spec"])
+        snap, egress, re_rem, rx_rem = preflight(panel, spec) if remote_factory is None else preflight(panel, spec, rf)
+        require(digest(snap) == plan["digest"] and egress == plan["egress"], "Ноды, профили, сквады или внешний IP изменились. Проверьте заново.")
+        operation_id = uuid.uuid4().hex
+        j = Journal(directory / ("operation-" + operation_id + ".json"), {"id": operation_id, "status": "applying", "stage": "preflight", "spec": spec, "undo": []})
         j.save()
-        return apply(panel,spec,snap,egress,re,rx,j)
+        return apply(panel, spec, snap, egress, re_rem, rx_rem, j, backup_create=backup_create, remote_factory=rf)
     except BridgeError as exc:
-        return {"status":"error","message":str(exc),"rollback":"not_needed"}
+        return {"status": "error", "message": str(exc), "rollback": "not_needed"}
