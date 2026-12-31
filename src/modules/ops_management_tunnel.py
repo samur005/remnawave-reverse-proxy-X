@@ -21,6 +21,7 @@ Hard safety gates (never overridden by environment or API payload):
 from __future__ import annotations
 
 import datetime as dt
+import base64
 import hashlib
 import ipaddress
 import json
@@ -48,6 +49,14 @@ SUPPORTED = {
     "tunnels.management.firewall.plan",
     "tunnels.management.firewall.apply",
     "tunnels.management.firewall.rollback",
+    "tunnels.management.check",
+    "tunnels.management.enable.plan",
+    "tunnels.management.enable.apply",
+    "tunnels.management.disable.plan",
+    "tunnels.management.disable.apply",
+    "tunnels.management.delete.plan",
+    "tunnels.management.delete.apply",
+    "tunnels.management.rollback",
 }
 
 MUTATING = {
@@ -55,6 +64,10 @@ MUTATING = {
     "tunnels.management.disable",
     "tunnels.management.firewall.apply",
     "tunnels.management.firewall.rollback",
+    "tunnels.management.enable.apply",
+    "tunnels.management.disable.apply",
+    "tunnels.management.delete.apply",
+    "tunnels.management.rollback",
 }
 
 # Hard release-time safety gates. Never controlled by env or caller payload.
@@ -173,7 +186,7 @@ def _is_port_match(line: str, port: int) -> bool:
 
 
 def _is_rn_api_comment(line: str) -> bool:
-    return bool(re.search(r'--comment\s+"?rn-api(?:-lo|-panel)?"?', line))
+    return bool(re.search(r'--comment\s+"?(?:rn-api(?:-lo|-panel)?|rwx-mgmt(?:-(?:lo|panel|drop))?)"?', line))
 
 
 def _is_lo_port_accept(line: str, port: int) -> bool:
@@ -725,6 +738,32 @@ class ManagementRemote:
             except subprocess.TimeoutExpired:
                 self._fwd_proc.kill()
             self._fwd_proc = None
+
+    def panel_public_key(self) -> tuple[str, str]:
+        argv = list(getattr(self._remote, "argv", []))
+        key_path = None
+        for i in range(len(argv) - 1):
+            if argv[i] == "-i":
+                key_path = Path(argv[i + 1])
+                break
+        require(key_path is not None and key_path.is_absolute(), "Не найден путь служебного SSH-ключа панели.")
+        pub_path = Path(str(key_path) + ".pub")
+        pub_line = ""
+        if pub_path.is_file() and not pub_path.is_symlink():
+            pub_line = pub_path.read_text(encoding="utf-8", errors="replace").strip()
+        else:
+            res = subprocess.run(
+                ["ssh-keygen", "-y", "-f", str(key_path)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+            require(res.returncode == 0, "Не удалось извлечь публичный служебный SSH-ключ панели.")
+            pub_line = res.stdout.decode("utf-8", "replace").strip()
+        parts = pub_line.split()
+        require(len(parts) >= 2 and parts[0] in _SSH_KEY_TYPES, "Некорректный формат публичного SSH-ключа панели.")
+        return parts[0], parts[1]
 
 
 class PanelAdapter:
@@ -1568,6 +1607,1232 @@ def firewall_rollback(
 
 
 # ---------------------------------------------------------------------------
+# Per-node Reserve SSH Management Tunnel Lifecycle Automation
+# (ENABLE / DISABLE / DELETE / CHECK / ROLLBACK)
+# ---------------------------------------------------------------------------
+
+MGMT_FW_SCRIPT = "/usr/local/sbin/rwx-management-fw.sh"
+MGMT_FW_UNIT = "/etc/systemd/system/rwx-management-fw.service"
+MGMT_FW_UNIT_NAME = "rwx-management-fw.service"
+MGMT_BACKUP_DIR_PREFIX = "/root/rwx-management-tunnel-backup-"
+
+_PRODUCT_FW_COMMENT_RE = re.compile(
+    r'--comment\s+"?(?:rn-api(?:-lo|-panel)?|rwx-mgmt(?:-(?:lo|panel|drop))?)"?(?:\s|$)'
+)
+_SSH_KEY_TYPES = (
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+)
+_FORBIDDEN_KEY_OPTIONS = ("pty", "agent-forwarding", "X11-forwarding", "user-rc")
+
+
+def _is_product_fw_comment(line: str) -> bool:
+    return bool(_PRODUCT_FW_COMMENT_RE.search(line))
+
+
+def _is_tcp_port_match(line: str, port: int) -> bool:
+    if not _is_port_match(line, port):
+        return False
+    if re.search(r"(?:^|\s)-p\s+udp(?:\s|$)", line):
+        return False
+    return bool(re.search(r"(?:^|\s)-p\s+tcp(?:\s|$)", line) or re.search(r"(?:^|\s)-m\s+tcp(?:\s|$)", line))
+
+
+def detect_foreign_port_rules(
+    iptables_text: str,
+    panel_ip: str,
+    port: int = 2222,
+    ip6tables_text: str = "",
+) -> list[str]:
+    """Return INPUT rules on TCP port that are NOT product-owned and NOT allowed panel/lo ACCEPT rules."""
+    foreign: list[str] = []
+
+    def _scan(text: str, is_v6: bool):
+        in_filter = False
+        for raw in (text or "").splitlines():
+            line = raw.strip()
+            if line == "*filter":
+                in_filter = True
+                continue
+            if line.startswith("*") or line == "COMMIT":
+                in_filter = False
+                continue
+            if not in_filter or not line.startswith("-A INPUT "):
+                continue
+            if not _is_tcp_port_match(line, port):
+                continue
+            if _is_product_fw_comment(line):
+                continue
+            if not is_v6:
+                if _is_lo_port_accept(line, port):
+                    continue
+                if re.search(r"-j\s+ACCEPT(?:\s|$)", line) and not re.search(r"!\s*-s\s+", line):
+                    m_src = re.search(r"(?:^|\s)-s\s+([0-9.]+)(?:/32)?(?:\s|$)", line)
+                    if m_src and m_src.group(1) == panel_ip:
+                        # Existing allowed panel rule (e.g. Japan-Remnawave): preserve untouched.
+                        continue
+            foreign.append(("ip6:" if is_v6 else "ip4:") + line)
+
+    _scan(iptables_text, False)
+    _scan(ip6tables_text, True)
+    return foreign
+
+
+def build_persistent_fw_script(panel_ip: str, port: int, mode: str) -> str:
+    """Build an idempotent POSIX sh script managing ONLY product-owned rules on port."""
+    require(_valid_ipv4(panel_ip), "Некорректный IPv4 панели.")
+    require(_valid_port(port), "Некорректный порт управления нодой.")
+    require(mode in ("reserve", "direct"), "Некорректный режим фаервола.")
+
+    lo_line = (
+        '    $IPT -A INPUT -i lo -p tcp -m tcp --dport "$PORT" '
+        '-m comment --comment rwx-mgmt-lo -j ACCEPT\n'
+        if mode == "reserve"
+        else ""
+    )
+    return (
+        "#!/bin/sh\n"
+        "# Remnawave X managed firewall rules for node management API port.\n"
+        "# Idempotent POSIX sh: manages ONLY product-owned comments\n"
+        "# (rwx-mgmt-lo, rwx-mgmt-panel, rwx-mgmt-drop, rn-api, rn-api-lo, rn-api-panel).\n"
+        "# Never modifies SSH 22, Xray inbounds, UDP rules, or foreign rules.\n"
+        "set -eu\n"
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin\n"
+        "export PATH\n"
+        "\n"
+        f"PORT={port}\n"
+        f"PANEL={panel_ip}\n"
+        f"MODE={mode}\n"
+        'IPT="iptables -w 5"\n'
+        'IP6="ip6tables -w 5"\n'
+        "\n"
+        "drop_product_rules() {\n"
+        "    tool=$1\n"
+        "    nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
+        "        $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
+        "            if ($3 != \"tcp\") next\n"
+        "            has_port = 0\n"
+        "            for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
+        "            if (!has_port) next\n"
+        "            if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
+        "        }')\n"
+        "    for n in $(printf '%s\\n' \"$nums\" | sort -rn); do\n"
+        "        [ -n \"$n\" ] && $tool -D INPUT \"$n\"\n"
+        "    done\n"
+        "}\n"
+        "\n"
+        'case "${1:-start}" in\n'
+        "start)\n"
+        '    drop_product_rules "$IPT"\n'
+        + lo_line
+        + '    $IPT -A INPUT -s "$PANEL/32" -p tcp -m tcp --dport "$PORT" -m comment --comment rwx-mgmt-panel -j ACCEPT\n'
+        + '    $IPT -A INPUT ! -s "$PANEL/32" -p tcp -m tcp --dport "$PORT" -m comment --comment rwx-mgmt-drop -j DROP\n'
+        + '    if command -v ip6tables >/dev/null 2>&1; then\n'
+        + '        drop_product_rules "$IP6"\n'
+        + '        $IP6 -A INPUT -p tcp -m tcp --dport "$PORT" -m comment --comment rwx-mgmt-drop -j DROP\n'
+        + '    fi\n'
+        + "    ;;\n"
+        + "stop)\n"
+        + '    drop_product_rules "$IPT"\n'
+        + '    if command -v ip6tables >/dev/null 2>&1; then\n'
+        + '        drop_product_rules "$IP6"\n'
+        + '    fi\n'
+        + "    ;;\n"
+        + "*)\n"
+        + '    echo "usage: $0 start|stop" >&2\n'
+        + "    exit 2\n"
+        + "    ;;\n"
+        + "esac\n"
+    )
+
+
+def build_persistent_fw_unit(port: int) -> str:
+    require(_valid_port(port), "Некорректный порт управления нодой.")
+    return (
+        "[Unit]\n"
+        f"Description=Remnawave X management tunnel firewall (port {port})\n"
+        "After=network-online.target docker.service\n"
+        "\n"
+        "[Service]\n"
+        "Type=oneshot\n"
+        "RemainAfterExit=yes\n"
+        f"ExecStart={MGMT_FW_SCRIPT} start\n"
+        f"ExecStop={MGMT_FW_SCRIPT} stop\n"
+        "\n"
+        "[Install]\n"
+        "WantedBy=multi-user.target\n"
+    )
+
+
+def _split_authorized_key_options(options_str: str) -> list[str]:
+    if not options_str:
+        return []
+    out: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    escaped = False
+    for ch in options_str:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            buf.append(ch)
+            continue
+        if ch == "," and not in_quote:
+            tok = "".join(buf).strip()
+            if tok:
+                out.append(tok)
+            buf = []
+            continue
+        buf.append(ch)
+    tok = "".join(buf).strip()
+    if tok:
+        out.append(tok)
+    return out
+
+
+def parse_authorized_key_line(line: str):
+    """Parse one authorized_keys line into (options_str, key_type, key_blob, comment) or None."""
+    s = line.strip()
+    if not s or s.startswith("#"):
+        return None
+    in_quote = False
+    escaped = False
+    for idx, ch in enumerate(s):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_quote:
+            escaped = True
+            continue
+        if ch == '"':
+            in_quote = not in_quote
+            continue
+        if ch.isspace() and not in_quote:
+            first = s[:idx]
+            rest = s[idx:].lstrip()
+            if first in _SSH_KEY_TYPES:
+                parts = rest.split(None, 1)
+                if not parts:
+                    return None
+                return ("", first, parts[0], parts[1] if len(parts) > 1 else "")
+            rest_parts = rest.split(None, 2)
+            if len(rest_parts) >= 2 and rest_parts[0] in _SSH_KEY_TYPES:
+                return (first, rest_parts[0], rest_parts[1], rest_parts[2] if len(rest_parts) > 2 else "")
+            return None
+    return None
+
+
+def inspect_panel_key_options(
+    auth_keys_text: str,
+    key_type: str,
+    key_blob: str,
+    panel_ip: str,
+    port: int,
+) -> dict:
+    matches = []
+    for raw in (auth_keys_text or "").splitlines():
+        parsed = parse_authorized_key_line(raw)
+        if parsed and parsed[1] == key_type and parsed[2] == key_blob:
+            matches.append(parsed)
+    if not matches:
+        return {
+            "present": False,
+            "duplicateCount": 0,
+            "hasRestrict": False,
+            "hasPortForwarding": False,
+            "hasPermitOpen": False,
+            "hasFromPanel": False,
+            "forbiddenOptions": [],
+            "readyForReserve": False,
+            "directOnly": False,
+        }
+    opts = _split_authorized_key_options(matches[0][0])
+    has_restrict = "restrict" in opts
+    has_pf = "port-forwarding" in opts
+    expected_po = f'permitopen="127.0.0.1:{port}"'
+    has_po = expected_po in opts
+    expected_from = f'from="{panel_ip}"'
+    has_from = expected_from in opts
+    forbidden = [o for o in opts if o in _FORBIDDEN_KEY_OPTIONS]
+    any_po = any(o.startswith("permitopen=") for o in opts)
+    ready_reserve = (
+        len(matches) == 1
+        and has_restrict
+        and has_pf
+        and has_po
+        and has_from
+        and not forbidden
+    )
+    direct_only = (
+        len(matches) == 1
+        and has_restrict
+        and not has_pf
+        and not any_po
+        and has_from
+        and not forbidden
+    )
+    return {
+        "present": True,
+        "duplicateCount": len(matches),
+        "hasRestrict": has_restrict,
+        "hasPortForwarding": has_pf,
+        "hasPermitOpen": has_po,
+        "hasFromPanel": has_from,
+        "forbiddenOptions": forbidden,
+        "readyForReserve": ready_reserve,
+        "directOnly": direct_only,
+    }
+
+
+def rewrite_authorized_keys_for_panel(
+    auth_keys_text: str,
+    key_type: str,
+    key_blob: str,
+    panel_ip: str,
+    port: int,
+    *,
+    allow_forwarding: bool,
+) -> tuple[str, bool]:
+    """Rewrite ONLY the panel key line in authorized_keys; preserve all other lines verbatim."""
+    require(_valid_ipv4(panel_ip), "Некорректный IPv4 панели.")
+    require(_valid_port(port), "Некорректный порт управления нодой.")
+    require(key_type in _SSH_KEY_TYPES and bool(key_blob) and " " not in key_blob, "Некорректный служебный SSH-ключ панели.")
+
+    lines = (auth_keys_text or "").splitlines()
+    found_idx = None
+    out: list[str] = []
+
+    if allow_forwarding:
+        opts = f'restrict,port-forwarding,permitopen="127.0.0.1:{port}",from="{panel_ip}"'
+    else:
+        opts = f'restrict,from="{panel_ip}"'
+
+    for raw in lines:
+        parsed = parse_authorized_key_line(raw)
+        if parsed and parsed[1] == key_type and parsed[2] == key_blob:
+            if found_idx is None:
+                found_idx = len(out)
+                suffix = f" {parsed[3]}" if parsed[3] else ""
+                out.append(f"{opts} {key_type} {key_blob}{suffix}")
+            continue
+        out.append(raw)
+
+    require(found_idx is not None, "Служебный SSH-ключ панели не найден в authorized_keys ноды.")
+    new_text = "\n".join(out) + "\n"
+    orig_norm = auth_keys_text if (auth_keys_text or "").endswith("\n") else (auth_keys_text or "") + "\n"
+    return new_text, (new_text != orig_norm)
+
+
+def _lifecycle_backup_dir(directory: Path) -> Path:
+    return _safe_dir(directory / "lifecycle-backups")
+
+
+def _lifecycle_backup_file(directory: Path, op_id: str) -> Path:
+    require(isinstance(op_id, str) and bool(IDENT.fullmatch(op_id)), "Некорректный идентификатор операции.")
+    return _lifecycle_backup_dir(directory) / f"{op_id}.json"
+
+
+def _recent_lifecycle_operations(directory: Path, node_uuid: str, limit: int = 10) -> list[dict]:
+    bdir = directory / "lifecycle-backups"
+    if not bdir.exists():
+        return []
+    items = []
+    for path in bdir.glob("*.json"):
+        data = _read_json(path)
+        if isinstance(data, dict) and data.get("nodeUuid") == node_uuid and data.get("operationId"):
+            items.append({
+                "operationId": data["operationId"],
+                "action": data.get("action"),
+                "createdAt": data.get("createdAt"),
+                "backupDir": data.get("backupDir"),
+                "rolledBack": data.get("rolledBack") is True,
+                "rolledBackAt": data.get("rolledBackAt"),
+            })
+    items.sort(key=lambda x: x.get("createdAt") or "", reverse=True)
+    return items[:limit]
+
+
+def _snapshot_checksum(snapshot: dict) -> str:
+    canonical = json.dumps(
+        {
+            "authorizedKeys": snapshot.get("authorizedKeys") or "",
+            "iptables": snapshot.get("iptables") or "",
+            "ip6tables": snapshot.get("ip6tables") or "",
+            "ufw": snapshot.get("ufw") or "",
+            "fwScript": snapshot.get("fwScript"),
+            "fwUnit": snapshot.get("fwUnit"),
+            "unitEnabled": snapshot.get("unitEnabled") or "absent",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return _sha256_text(canonical)
+
+
+def _read_node_lifecycle_snapshot(remote) -> dict:
+    """Read authorized_keys, firewall rules, and persistent unit state from the node (read-only)."""
+    if hasattr(remote, "read_lifecycle_snapshot"):
+        return remote.read_lifecycle_snapshot()
+    script = (
+        "set -eu\n"
+        "b64() { base64 | tr -d '\\n'; }\n"
+        "ak=''; [ -f /root/.ssh/authorized_keys ] && ak=$(b64 < /root/.ssh/authorized_keys)\n"
+        "i4=$(iptables-save 2>/dev/null | b64 || true)\n"
+        "i6=$(ip6tables-save 2>/dev/null | b64 || true)\n"
+        "uf=$(LC_ALL=C ufw status numbered 2>/dev/null | b64 || true)\n"
+        f"sc_ex=0; sc=''; if [ -f {MGMT_FW_SCRIPT} ]; then sc_ex=1; sc=$(b64 < {MGMT_FW_SCRIPT}); fi\n"
+        f"un_ex=0; un=''; if [ -f {MGMT_FW_UNIT} ]; then un_ex=1; un=$(b64 < {MGMT_FW_UNIT}); fi\n"
+        "en=absent\n"
+        "if command -v systemctl >/dev/null 2>&1; then\n"
+        f"  en=$(systemctl is-enabled {MGMT_FW_UNIT_NAME} 2>/dev/null || echo absent)\n"
+        "fi\n"
+        "sd=0; [ -d /run/systemd/system ] && sd=1\n"
+        "printf 'AK=%s\\nI4=%s\\nI6=%s\\nUF=%s\\nSC_EX=%s\\nSC=%s\\nUN_EX=%s\\nUN=%s\\nEN=%s\\nSD=%s\\n' "
+        '"$ak" "$i4" "$i6" "$uf" "$sc_ex" "$sc" "$un_ex" "$un" "$en" "$sd"\n'
+    )
+    out = remote.run(script, timeout=20)
+    kv = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+
+    def _dec(k: str) -> str:
+        raw = kv.get(k, "")
+        if not raw:
+            return ""
+        return base64.b64decode(raw.encode("ascii")).decode("utf-8", "replace")
+
+    return {
+        "authorizedKeys": _dec("AK"),
+        "iptables": _dec("I4"),
+        "ip6tables": _dec("I6"),
+        "ufw": _dec("UF"),
+        "fwScript": _dec("SC") if kv.get("SC_EX") == "1" else None,
+        "fwUnit": _dec("UN") if kv.get("UN_EX") == "1" else None,
+        "unitEnabled": kv.get("EN", "absent"),
+        "systemdRunning": kv.get("SD") == "1",
+    }
+
+
+def _save_node_backup_remote(remote, op_id: str, action: str, node_uuid: str, snapshot: dict, sha: str) -> str:
+    require(bool(IDENT.fullmatch(op_id)), "Некорректный идентификатор операции.")
+    bdir = f"{MGMT_BACKUP_DIR_PREFIX}{op_id}"
+    if hasattr(remote, "save_lifecycle_backup"):
+        remote.save_lifecycle_backup(bdir, op_id, action, node_uuid, snapshot, sha)
+        return bdir
+    meta = json.dumps(
+        {"operationId": op_id, "action": action, "nodeUuid": node_uuid, "createdAt": _iso(), "sha256": sha},
+        sort_keys=True,
+    )
+    def _b64(text: str) -> str:
+        return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+    parts = [
+        "set -eu",
+        "umask 077",
+        f"B={shlex.quote(bdir)}",
+        '[ ! -L "$B" ] && mkdir -m 700 -p "$B"',
+        f"printf '%s' '{_b64(snapshot.get('authorizedKeys') or '')}' | base64 -d > \"$B/authorized_keys\"",
+        'chmod 600 "$B/authorized_keys"',
+        f"printf '%s' '{_b64(snapshot.get('iptables') or '')}' | base64 -d > \"$B/iptables-save.txt\"",
+        f"printf '%s' '{_b64(snapshot.get('ip6tables') or '')}' | base64 -d > \"$B/ip6tables-save.txt\"",
+        f"printf '%s' '{_b64(snapshot.get('ufw') or '')}' | base64 -d > \"$B/ufw-status.txt\"",
+        f"printf '%s\\n' {shlex.quote(snapshot.get('unitEnabled') or 'absent')} > \"$B/unit-enabled.txt\"",
+        f"printf '%s' '{_b64(meta)}' | base64 -d > \"$B/meta.json\"",
+    ]
+    if snapshot.get("fwScript") is not None:
+        parts.append(f"printf '%s' '{_b64(snapshot['fwScript'])}' | base64 -d > \"$B/rwx-management-fw.sh\"")
+    if snapshot.get("fwUnit") is not None:
+        parts.append(f"printf '%s' '{_b64(snapshot['fwUnit'])}' | base64 -d > \"$B/rwx-management-fw.service\"")
+    remote.run("\n".join(parts) + "\n", timeout=20)
+    return bdir
+
+
+def _write_authorized_keys_remote(remote, new_text: str):
+    if hasattr(remote, "write_authorized_keys"):
+        remote.write_authorized_keys(new_text)
+        return
+    enc = base64.b64encode(new_text.encode("utf-8")).decode("ascii")
+    script = (
+        "set -eu\n"
+        '[ "$(id -u)" = 0 ]\n'
+        "umask 077\n"
+        "dir=/root/.ssh\n"
+        "file=$dir/authorized_keys\n"
+        '[ ! -L "$dir" ] && [ -d "$dir" ]\n'
+        '[ ! -L "$file" ] && [ -f "$file" ]\n'
+        '[ ! -L "$dir/.rwx-bridge-enrollment.lock" ]\n'
+        'exec 9>"$dir/.rwx-bridge-enrollment.lock"\n'
+        "flock -x 9\n"
+        'tmp=$(mktemp "$dir/.rwx-mgmt-ak.XXXXXX")\n'
+        'trap \'rm -f -- "$tmp"\' EXIT HUP INT TERM\n'
+        f"printf '%s' '{enc}' | base64 -d > \"$tmp\"\n"
+        'chmod 600 "$tmp"\n'
+        'mv -f -- "$tmp" "$file"\n'
+        "trap - EXIT HUP INT TERM\n"
+    )
+    remote.run(script, timeout=20)
+
+
+def _install_persistent_fw_remote(remote, script_text: str, unit_text: str):
+    if hasattr(remote, "install_persistent_fw"):
+        remote.install_persistent_fw(script_text, unit_text)
+        return
+    sc_b64 = base64.b64encode(script_text.encode("utf-8")).decode("ascii")
+    un_b64 = base64.b64encode(unit_text.encode("utf-8")).decode("ascii")
+    script = (
+        "set -eu\n"
+        "umask 022\n"
+        f"[ ! -L {MGMT_FW_SCRIPT} ]\n"
+        f"[ ! -L {MGMT_FW_UNIT} ]\n"
+        "mkdir -p /usr/local/sbin /etc/systemd/system\n"
+        "tmp_s=$(mktemp /usr/local/sbin/.rwx-mgmt-fw.XXXXXX)\n"
+        "tmp_u=$(mktemp /etc/systemd/system/.rwx-mgmt-unit.XXXXXX)\n"
+        'trap \'rm -f -- "$tmp_s" "$tmp_u"\' EXIT HUP INT TERM\n'
+        f"printf '%s' '{sc_b64}' | base64 -d > \"$tmp_s\"\n"
+        'chmod 755 "$tmp_s"\n'
+        f'mv -f -- "$tmp_s" {MGMT_FW_SCRIPT}\n'
+        f"printf '%s' '{un_b64}' | base64 -d > \"$tmp_u\"\n"
+        'chmod 644 "$tmp_u"\n'
+        f'mv -f -- "$tmp_u" {MGMT_FW_UNIT}\n'
+        "trap - EXIT HUP INT TERM\n"
+        f"{MGMT_FW_SCRIPT} start\n"
+        "if command -v systemctl >/dev/null 2>&1; then\n"
+        "  if [ -d /run/systemd/system ]; then\n"
+        "    systemctl daemon-reload\n"
+        f"    systemctl enable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1\n"
+        f"    systemctl restart {MGMT_FW_UNIT_NAME}\n"
+        "  else\n"
+        f"    systemctl enable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true\n"
+        "  fi\n"
+        "fi\n"
+    )
+    remote.run(script, timeout=30)
+
+
+def _remove_persistent_fw_remote(remote, port: int):
+    require(_valid_port(port), "Некорректный порт управления нодой.")
+    if hasattr(remote, "remove_persistent_fw"):
+        remote.remove_persistent_fw(port)
+        return
+    script = (
+        "set -eu\n"
+        "PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH\n"
+        f"PORT={port}\n"
+        "if command -v systemctl >/dev/null 2>&1; then\n"
+        "  if [ -d /run/systemd/system ]; then\n"
+        f"    systemctl stop {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true\n"
+        f"    systemctl disable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true\n"
+        "  else\n"
+        f"    systemctl disable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true\n"
+        "  fi\n"
+        "fi\n"
+        f"if [ -x {MGMT_FW_SCRIPT} ]; then {MGMT_FW_SCRIPT} stop || true; fi\n"
+        f"rm -f {MGMT_FW_UNIT} {MGMT_FW_SCRIPT}\n"
+        "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then\n"
+        "  systemctl daemon-reload || true\n"
+        "fi\n"
+        "drop_product_rules() {\n"
+        "  tool=$1\n"
+        "  nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
+        "    $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
+        "      if ($3 != \"tcp\") next\n"
+        "      has_port = 0\n"
+        "      for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
+        "      if (!has_port) next\n"
+        "      if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
+        "    }')\n"
+        "  for n in $(printf '%s\\n' \"$nums\" | sort -rn); do\n"
+        "    [ -n \"$n\" ] && $tool -D INPUT \"$n\"\n"
+        "  done\n"
+        "}\n"
+        'drop_product_rules "iptables -w 5"\n'
+        'if command -v ip6tables >/dev/null 2>&1; then drop_product_rules "ip6tables -w 5"; fi\n'
+    )
+    remote.run(script, timeout=30)
+
+
+def _restore_lifecycle_backup_remote(remote, backup_payload: dict):
+    if hasattr(remote, "restore_lifecycle_backup"):
+        remote.restore_lifecycle_backup(backup_payload)
+        return
+    snap = backup_payload.get("snapshot") or {}
+    if snap.get("authorizedKeys") is not None:
+        _write_authorized_keys_remote(remote, snap["authorizedKeys"])
+    ipt4 = snap.get("iptables") or ""
+    if ipt4.strip():
+        enc4 = base64.b64encode(ipt4.encode("utf-8")).decode("ascii")
+        remote.run(
+            "set -eu; tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; "
+            f"printf '%s' '{enc4}' | base64 -d > \"$tmp\"; iptables-restore < \"$tmp\"",
+            timeout=20,
+        )
+    ipt6 = snap.get("ip6tables") or ""
+    if ipt6.strip():
+        enc6 = base64.b64encode(ipt6.encode("utf-8")).decode("ascii")
+        remote.run(
+            "set -eu; if command -v ip6tables-restore >/dev/null 2>&1; then "
+            "tmp=$(mktemp); trap 'rm -f \"$tmp\"' EXIT; "
+            f"printf '%s' '{enc6}' | base64 -d > \"$tmp\"; ip6tables-restore < \"$tmp\"; fi",
+            timeout=20,
+        )
+    fw_script = snap.get("fwScript")
+    fw_unit = snap.get("fwUnit")
+    unit_enabled = snap.get("unitEnabled") or "absent"
+    parts = ["set -eu", "umask 022"]
+    if fw_script is not None:
+        sc_b64 = base64.b64encode(fw_script.encode("utf-8")).decode("ascii")
+        parts.append(f"printf '%s' '{sc_b64}' | base64 -d > {MGMT_FW_SCRIPT} && chmod 755 {MGMT_FW_SCRIPT}")
+    else:
+        parts.append(f"rm -f {MGMT_FW_SCRIPT}")
+    if fw_unit is not None:
+        un_b64 = base64.b64encode(fw_unit.encode("utf-8")).decode("ascii")
+        parts.append(f"printf '%s' '{un_b64}' | base64 -d > {MGMT_FW_UNIT} && chmod 644 {MGMT_FW_UNIT}")
+    else:
+        parts.append(f"rm -f {MGMT_FW_UNIT}")
+    parts.append("if command -v systemctl >/dev/null 2>&1; then")
+    parts.append("  [ -d /run/systemd/system ] && systemctl daemon-reload || true")
+    if fw_unit is not None and unit_enabled == "enabled":
+        parts.append(f"  systemctl enable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true")
+    else:
+        parts.append(f"  systemctl disable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true")
+    parts.append("fi")
+    remote.run("\n".join(parts) + "\n", timeout=30)
+
+
+def _node_and_panel_ip(panel, node_uuid: str, panel_ip_fn):
+    nuuid = b.uid(node_uuid)
+    node = panel.node(nuuid)
+    ipv4 = b.resolve_node_address(node.get("address"))
+    port = int(node.get("port") or 2222)
+    require(_valid_port(port), "Некорректный порт управления нодой.")
+    panel_ip = panel_ip_fn()
+    require(_valid_ipv4(panel_ip), "Не удалось определить публичный IPv4 панели.")
+    return nuuid, node, ipv4, port, panel_ip
+
+
+def _panel_pubkey_from_remote(remote) -> tuple[str, str]:
+    key_type, key_blob = remote.panel_public_key()
+    require(key_type in _SSH_KEY_TYPES and bool(key_blob), "Не удалось прочитать публичный служебный SSH-ключ панели.")
+    return key_type, key_blob
+
+
+def lifecycle_check(
+    panel,
+    node_uuid: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+    panel_ip_fn=_detect_panel_public_ip,
+    enrolled_fn=None,
+) -> dict:
+    """Read-only per-node readiness and compliance check for reserve SSH tunnel."""
+    nuuid, node, ipv4, port, panel_ip = _node_and_panel_ip(panel, node_uuid, panel_ip_fn)
+    state = _read_json(_state_file(directory, nuuid))
+    route_state = _node_route_state(node, state)
+    recent_ops = _recent_lifecycle_operations(directory, nuuid)
+    last_op = recent_ops[0]["operationId"] if recent_ops else None
+    node_connected = node.get("isConnected") is True and node.get("isDisabled") is not True
+
+    checks = {
+        "enrolled": False,
+        "sshReachable": False,
+        "keyOptionsOk": False,
+        "firewallRulesOk": False,
+        "persistentUnitInstalled": False,
+        "persistentUnitEnabled": False,
+        "tunnelForwardOk": False,
+        "nodeConnectedInPanel": node_connected,
+    }
+    reasons: list[str] = []
+    if not node_connected:
+        reasons.append("Нода не подключена в панели или отключена.")
+
+    if enrolled_fn is not None:
+        is_enrolled = bool(enrolled_fn(ipv4, node.get("address")))
+    else:
+        is_enrolled = len(b.enrolled_targets(ipv4, node.get("address"))) == 1
+
+    if not is_enrolled:
+        reasons.append("SSH-доступ к ноде не настроен (выполните подключение SSH).")
+        return {
+            "status": "ok",
+            "nodeUuid": nuuid,
+            "managementPort": port,
+            "panelIp": panel_ip,
+            "routeState": route_state,
+            "lifecycleState": "not_configured",
+            "allPassed": False,
+            "checks": checks,
+            "keyAudit": None,
+            "firewallAudit": None,
+            "foreignRules": [],
+            "lastOperationId": last_op,
+            "rollbackAvailable": bool(last_op),
+            "recentOperations": recent_ops,
+            "reasons": reasons,
+        }
+
+    checks["enrolled"] = True
+    try:
+        remote = remote_factory(ipv4, node.get("address"))
+        remote.run("true", timeout=15)
+        checks["sshReachable"] = True
+    except Exception:
+        reasons.append("SSH до ноды недоступен.")
+        return {
+            "status": "ok",
+            "nodeUuid": nuuid,
+            "managementPort": port,
+            "panelIp": panel_ip,
+            "routeState": route_state,
+            "lifecycleState": "partial",
+            "allPassed": False,
+            "checks": checks,
+            "keyAudit": None,
+            "firewallAudit": None,
+            "foreignRules": [],
+            "lastOperationId": last_op,
+            "rollbackAvailable": bool(last_op),
+            "recentOperations": recent_ops,
+            "reasons": reasons,
+        }
+
+    key_type, key_blob = _panel_pubkey_from_remote(remote)
+    snap = _read_node_lifecycle_snapshot(remote)
+    key_audit = inspect_panel_key_options(snap["authorizedKeys"], key_type, key_blob, panel_ip, port)
+    checks["keyOptionsOk"] = key_audit["readyForReserve"]
+    if not key_audit["present"]:
+        reasons.append("Служебный ключ панели не найден в authorized_keys ноды.")
+    elif not key_audit["readyForReserve"]:
+        reasons.append(
+            f'Опции ключа панели не содержат restrict,port-forwarding,permitopen="127.0.0.1:{port}",from="{panel_ip}".'
+        )
+
+    foreign_rules = detect_foreign_port_rules(snap["iptables"], panel_ip, port, snap["ip6tables"])
+    fw_audit = combined_firewall_audit(snap["iptables"], snap["ufw"], panel_ip, port)
+    checks["firewallRulesOk"] = (
+        fw_audit["loopbackAllowed"]
+        and fw_audit["currentPanelAllowed"]
+        and not fw_audit["stalePanelIps"]
+        and not foreign_rules
+        and fw_audit["iptables"]["hasDropRule"]
+    )
+    if foreign_rules:
+        reasons.append(f"Обнаружены посторонние правила фаервола на порту {port}: {', '.join(foreign_rules[:3])}.")
+    elif not checks["firewallRulesOk"]:
+        reasons.append(f"Правила фаервола на порту {port} не соответствуют целевому набору (lo ACCEPT, panel ACCEPT, DROP остальных).")
+
+    unit_installed = snap["fwScript"] is not None and snap["fwUnit"] is not None
+    unit_enabled = snap["unitEnabled"] == "enabled"
+    checks["persistentUnitInstalled"] = unit_installed
+    checks["persistentUnitEnabled"] = unit_enabled
+    if not unit_installed:
+        reasons.append(f"Постоянный юнит/скрипт {MGMT_FW_UNIT_NAME} не установлен.")
+    elif not unit_enabled:
+        reasons.append(f"Юнит {MGMT_FW_UNIT_NAME} не включён в автозагрузку ({snap['unitEnabled']}).")
+
+    tun = remote.probe_loopback_tls(port)
+    checks["tunnelForwardOk"] = tun.get("ok") is True
+    if not checks["tunnelForwardOk"]:
+        reasons.append(f"Проброс через SSH-туннель к 127.0.0.1:{port} не работает ({tun.get('reason') or 'failed'}).")
+
+    all_passed = all(checks.values())
+    if all_passed:
+        lifecycle_state = "enabled"
+    elif (not unit_installed) and key_audit["directOnly"] and not fw_audit["iptables"]["hasDropRule"]:
+        lifecycle_state = "not_configured"
+    elif key_audit["directOnly"] and not checks["tunnelForwardOk"]:
+        lifecycle_state = "disabled"
+    else:
+        lifecycle_state = "partial"
+
+    return {
+        "status": "ok",
+        "nodeUuid": nuuid,
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "routeState": route_state,
+        "lifecycleState": lifecycle_state,
+        "allPassed": all_passed,
+        "checks": checks,
+        "keyAudit": key_audit,
+        "firewallAudit": fw_audit,
+        "foreignRules": foreign_rules,
+        "lastOperationId": last_op,
+        "rollbackAvailable": bool(last_op),
+        "recentOperations": recent_ops,
+        "reasons": reasons,
+    }
+
+
+def _lifecycle_plan_common(
+    panel,
+    node_uuid: str,
+    kind: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+    direct_probe_fn=probe_direct_tls,
+    panel_ip_fn=_detect_panel_public_ip,
+    enrolled_fn=None,
+) -> dict:
+    require(kind in ("enable", "disable", "delete"), "Некорректный тип плана.")
+    nuuid, node, ipv4, port, panel_ip = _node_and_panel_ip(panel, node_uuid, panel_ip_fn)
+    state = _read_json(_state_file(directory, nuuid))
+    route_state = _node_route_state(node, state)
+
+    if enrolled_fn is not None:
+        is_enrolled = bool(enrolled_fn(ipv4, node.get("address")))
+    else:
+        is_enrolled = len(b.enrolled_targets(ipv4, node.get("address"))) == 1
+    require(is_enrolled, "Нода не подключена по SSH; автоматизация невозможна.")
+
+    remote = remote_factory(ipv4, node.get("address"))
+    remote.run("true", timeout=15)
+    key_type, key_blob = _panel_pubkey_from_remote(remote)
+    snap = _read_node_lifecycle_snapshot(remote)
+    key_audit = inspect_panel_key_options(snap["authorizedKeys"], key_type, key_blob, panel_ip, port)
+    foreign_rules = detect_foreign_port_rules(snap["iptables"], panel_ip, port, snap["ip6tables"])
+    fw_audit = combined_firewall_audit(snap["iptables"], snap["ufw"], panel_ip, port)
+
+    reasons: list[str] = []
+    planned: list[str] = []
+
+    if not key_audit["present"]:
+        reasons.append("Служебный SSH-ключ панели не найден в authorized_keys ноды.")
+    if foreign_rules:
+        reasons.append(
+            f"Обнаружены посторонние или неоднозначные правила фаервола на порту {port}; автоматическое изменение отклонено."
+        )
+
+    if kind in ("disable", "delete") and route_state == "reverse_active":
+        direct_probe = direct_probe_fn(ipv4, port)
+        if not direct_probe.get("ok"):
+            reasons.append("Нода сейчас работает через резерв, а прямой путь недоступен; отключение/удаление заблокировано.")
+        else:
+            planned.append("Переключить управление нодой с резервного пути обратно на прямой.")
+
+    if kind == "enable":
+        if not key_audit["readyForReserve"]:
+            planned.append(
+                f'Обновить строку ключа панели в /root/.ssh/authorized_keys: restrict,port-forwarding,permitopen="127.0.0.1:{port}",from="{panel_ip}".'
+            )
+        planned.append(
+            f"Применить постоянные правила фаервола для TCP/{port} (lo ACCEPT, {panel_ip} ACCEPT, DROP остальных + IPv6 DROP) через {MGMT_FW_SCRIPT} и {MGMT_FW_UNIT_NAME}."
+        )
+        if fw_audit["stalePanelIps"]:
+            planned.append(f"Очистить устаревшие IP в правилах продукта: {', '.join(fw_audit['stalePanelIps'])}.")
+        planned.append("Выполнить полную проверку (check) после применения.")
+    elif kind == "disable":
+        if not key_audit["directOnly"]:
+            planned.append(
+                f'Убрать port-forwarding/permitopen из строки ключа панели в /root/.ssh/authorized_keys (сохранить restrict,from="{panel_ip}").'
+            )
+        planned.append(
+            f"Перевести постоянные правила фаервола TCP/{port} в режим только прямого доступа (без lo ACCEPT, {panel_ip} ACCEPT, DROP остальных)."
+        )
+    elif kind == "delete":
+        if snap["fwUnit"] is not None or snap["fwScript"] is not None:
+            planned.append(f"Отключить и удалить {MGMT_FW_UNIT_NAME} и {MGMT_FW_SCRIPT}.")
+        planned.append(f"Удалить только правила фаервола продукта (rwx-mgmt-*/rn-api*) на TCP/{port}, не трогая посторонние правила.")
+        if key_audit["present"] and not key_audit["directOnly"]:
+            planned.append("Убрать опции проброса порта из строки ключа панели (сохранить SSH-подключение).")
+        planned.append("Очистить локальное состояние туннеля на панели (бэкапы для отката сохраняются).")
+
+    safe = len(reasons) == 0
+    plan_id = secrets.token_hex(16)
+    now = time.time()
+    snap_sha = _snapshot_checksum(snap)
+    plan_doc = {
+        "planId": plan_id,
+        "kind": f"lifecycle_{kind}",
+        "nodeUuid": nuuid,
+        "ipv4": ipv4,
+        "address": node.get("address"),
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "snapshotSha256": snap_sha,
+        "safeToApply": safe,
+        "plannedActions": planned,
+        "foreignRules": foreign_rules,
+        "reasons": reasons,
+        "createdAt": now,
+        "expiresAt": now + PLAN_TTL,
+    }
+    _write_json(_plan_file(directory, plan_id), plan_doc)
+
+    return {
+        "status": "ok",
+        "planId": plan_id,
+        "action": kind,
+        "nodeUuid": nuuid,
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "routeState": route_state,
+        "safeToApply": safe,
+        "applyEnabled": safe,
+        "plannedActions": planned,
+        "foreignRules": foreign_rules,
+        "reasons": reasons,
+        "keyAudit": key_audit,
+        "firewallAudit": fw_audit,
+        "expiresAt": _iso(plan_doc["expiresAt"]),
+    }
+
+
+def lifecycle_enable_plan(panel, node_uuid: str, **kwargs) -> dict:
+    return _lifecycle_plan_common(panel, node_uuid, "enable", **kwargs)
+
+
+def lifecycle_disable_plan(panel, node_uuid: str, **kwargs) -> dict:
+    return _lifecycle_plan_common(panel, node_uuid, "disable", **kwargs)
+
+
+def lifecycle_delete_plan(panel, node_uuid: str, **kwargs) -> dict:
+    return _lifecycle_plan_common(panel, node_uuid, "delete", **kwargs)
+
+
+def _load_lifecycle_plan(directory: Path, plan_id: str, expected_kind: str) -> dict:
+    plan_file = _plan_file(directory, plan_id)
+    plan = _read_json(plan_file)
+    require(isinstance(plan, dict) and plan.get("kind") == expected_kind, "План операции не найден или уже использован.")
+    require(time.time() <= float(plan.get("expiresAt", 0)), "Срок действия плана истёк; повторите предварительную проверку.")
+    require(plan.get("safeToApply") is True, "План не прошёл проверку безопасности; применение запрещено.")
+    plan_file.unlink(missing_ok=True)
+    return plan
+
+
+def lifecycle_enable_apply(
+    panel,
+    plan_id: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+    panel_ip_fn=_detect_panel_public_ip,
+    enrolled_fn=None,
+) -> dict:
+    plan = _load_lifecycle_plan(directory, plan_id, "lifecycle_enable")
+    nuuid = plan["nodeUuid"]
+    node = panel.node(nuuid)
+    ipv4 = b.resolve_node_address(node.get("address"))
+    port = int(node.get("port") or 2222)
+    panel_ip = plan["panelIp"]
+    require(ipv4 == plan["ipv4"] and port == plan["managementPort"], "Параметры ноды изменились после плана.")
+
+    remote = remote_factory(ipv4, node.get("address"))
+    remote.run("true", timeout=15)
+    key_type, key_blob = _panel_pubkey_from_remote(remote)
+    snap_before = _read_node_lifecycle_snapshot(remote)
+
+    foreign_rules = detect_foreign_port_rules(snap_before["iptables"], panel_ip, port, snap_before["ip6tables"])
+    require(not foreign_rules, "Обнаружены посторонние правила фаервола на порту управления; применение отменено.")
+
+    op_id = secrets.token_hex(16)
+    snap_sha = _snapshot_checksum(snap_before)
+    backup_dir = _save_node_backup_remote(remote, op_id, "enable", nuuid, snap_before, snap_sha)
+    backup_payload = {
+        "operationId": op_id,
+        "action": "enable",
+        "nodeUuid": nuuid,
+        "ipv4": ipv4,
+        "address": node.get("address"),
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "backupDir": backup_dir,
+        "createdAt": _iso(),
+        "sha256": snap_sha,
+        "snapshot": snap_before,
+        "rolledBack": False,
+    }
+    _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+
+    try:
+        new_ak, _ = rewrite_authorized_keys_for_panel(
+            snap_before["authorizedKeys"], key_type, key_blob, panel_ip, port, allow_forwarding=True
+        )
+        _write_authorized_keys_remote(remote, new_ak)
+        script_text = build_persistent_fw_script(panel_ip, port, "reserve")
+        unit_text = build_persistent_fw_unit(port)
+        _install_persistent_fw_remote(remote, script_text, unit_text)
+        remote.run("true", timeout=15)
+        check_res = lifecycle_check(
+            panel,
+            nuuid,
+            directory=directory,
+            remote_factory=remote_factory,
+            panel_ip_fn=lambda: panel_ip,
+            enrolled_fn=enrolled_fn,
+        )
+        c = check_res["checks"]
+        require(
+            c["sshReachable"] and c["keyOptionsOk"] and c["firewallRulesOk"]
+            and c["persistentUnitInstalled"] and c["tunnelForwardOk"],
+            "Проверка после включения резервного туннеля не пройдена: " + "; ".join(check_res.get("reasons") or ["check failed"]),
+        )
+    except Exception as exc:
+        try:
+            _restore_lifecycle_backup_remote(remote, backup_payload)
+            backup_payload["rolledBack"] = True
+            backup_payload["rolledBackAt"] = _iso()
+            _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+        except Exception:
+            pass
+        if isinstance(exc, ManagementTunnelError):
+            raise
+        raise ManagementTunnelError("Включение резервного туннеля не удалось; выполнен автоматический откат.") from None
+
+    return {
+        "status": "ok",
+        "action": "enable",
+        "operationId": op_id,
+        "nodeUuid": nuuid,
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "backupDir": backup_dir,
+        "backupSha256": snap_sha,
+        "rollbackAvailable": True,
+        "check": check_res,
+    }
+
+
+def lifecycle_disable_apply(
+    panel,
+    plan_id: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+    direct_probe_fn=probe_direct_tls,
+    panel_ip_fn=_detect_panel_public_ip,
+    enrolled_fn=None,
+) -> dict:
+    plan = _load_lifecycle_plan(directory, plan_id, "lifecycle_disable")
+    nuuid = plan["nodeUuid"]
+    node = panel.node(nuuid)
+    ipv4 = b.resolve_node_address(node.get("address"))
+    port = int(node.get("port") or 2222)
+    panel_ip = plan["panelIp"]
+    require(ipv4 == plan["ipv4"] and port == plan["managementPort"], "Параметры ноды изменились после плана.")
+
+    remote = remote_factory(ipv4, node.get("address"))
+    remote.run("true", timeout=15)
+    key_type, key_blob = _panel_pubkey_from_remote(remote)
+    snap_before = _read_node_lifecycle_snapshot(remote)
+
+    foreign_rules = detect_foreign_port_rules(snap_before["iptables"], panel_ip, port, snap_before["ip6tables"])
+    require(not foreign_rules, "Обнаружены посторонние правила фаервола на порту управления; отключение отменено.")
+
+    state = _read_json(_state_file(directory, nuuid))
+    route_state = _node_route_state(node, state)
+    switched_direct = False
+    if route_state == "reverse_active":
+        sw = disable_switch(panel, nuuid, directory=directory, direct_probe_fn=direct_probe_fn)
+        require(sw.get("status") == "ok", "Не удалось вернуть прямое управление нодой; отключение отменено.")
+        switched_direct = True
+
+    op_id = secrets.token_hex(16)
+    snap_sha = _snapshot_checksum(snap_before)
+    backup_dir = _save_node_backup_remote(remote, op_id, "disable", nuuid, snap_before, snap_sha)
+    backup_payload = {
+        "operationId": op_id,
+        "action": "disable",
+        "nodeUuid": nuuid,
+        "ipv4": ipv4,
+        "address": node.get("address"),
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "backupDir": backup_dir,
+        "createdAt": _iso(),
+        "sha256": snap_sha,
+        "snapshot": snap_before,
+        "rolledBack": False,
+    }
+    _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+
+    try:
+        new_ak, _ = rewrite_authorized_keys_for_panel(
+            snap_before["authorizedKeys"], key_type, key_blob, panel_ip, port, allow_forwarding=False
+        )
+        _write_authorized_keys_remote(remote, new_ak)
+        script_text = build_persistent_fw_script(panel_ip, port, "direct")
+        unit_text = build_persistent_fw_unit(port)
+        _install_persistent_fw_remote(remote, script_text, unit_text)
+        remote.run("true", timeout=15)
+        snap_after = _read_node_lifecycle_snapshot(remote)
+        key_after = inspect_panel_key_options(snap_after["authorizedKeys"], key_type, key_blob, panel_ip, port)
+        fw_after = combined_firewall_audit(snap_after["iptables"], snap_after["ufw"], panel_ip, port)
+        require(key_after["directOnly"], "Не подтверждено снятие опций проброса порта у ключа панели.")
+        require(fw_after["currentPanelAllowed"] and not fw_after["loopbackAllowed"],
+                "Не подтверждён переход фаервола в режим только прямого доступа.")
+    except Exception as exc:
+        try:
+            _restore_lifecycle_backup_remote(remote, backup_payload)
+            backup_payload["rolledBack"] = True
+            backup_payload["rolledBackAt"] = _iso()
+            _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+        except Exception:
+            pass
+        if isinstance(exc, ManagementTunnelError):
+            raise
+        raise ManagementTunnelError("Отключение резервного туннеля не удалось; выполнен автоматический откат.") from None
+
+    return {
+        "status": "ok",
+        "action": "disable",
+        "operationId": op_id,
+        "nodeUuid": nuuid,
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "switchedToDirect": switched_direct,
+        "backupDir": backup_dir,
+        "backupSha256": snap_sha,
+        "rollbackAvailable": True,
+        "keyAudit": key_after,
+        "firewallAudit": fw_after,
+    }
+
+
+def lifecycle_delete_apply(
+    panel,
+    plan_id: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+    direct_probe_fn=probe_direct_tls,
+    panel_ip_fn=_detect_panel_public_ip,
+    enrolled_fn=None,
+) -> dict:
+    plan = _load_lifecycle_plan(directory, plan_id, "lifecycle_delete")
+    nuuid = plan["nodeUuid"]
+    node = panel.node(nuuid)
+    ipv4 = b.resolve_node_address(node.get("address"))
+    port = int(node.get("port") or 2222)
+    panel_ip = plan["panelIp"]
+    require(ipv4 == plan["ipv4"] and port == plan["managementPort"], "Параметры ноды изменились после плана.")
+
+    remote = remote_factory(ipv4, node.get("address"))
+    remote.run("true", timeout=15)
+    key_type, key_blob = _panel_pubkey_from_remote(remote)
+    snap_before = _read_node_lifecycle_snapshot(remote)
+
+    foreign_rules = detect_foreign_port_rules(snap_before["iptables"], panel_ip, port, snap_before["ip6tables"])
+    require(not foreign_rules, "Обнаружены посторонние правила фаервола на порту управления; удаление отменено.")
+
+    state = _read_json(_state_file(directory, nuuid))
+    route_state = _node_route_state(node, state)
+    switched_direct = False
+    if route_state == "reverse_active":
+        sw = disable_switch(panel, nuuid, directory=directory, direct_probe_fn=direct_probe_fn)
+        require(sw.get("status") == "ok", "Не удалось вернуть прямое управление нодой; удаление отменено.")
+        switched_direct = True
+
+    op_id = secrets.token_hex(16)
+    snap_sha = _snapshot_checksum(snap_before)
+    backup_dir = _save_node_backup_remote(remote, op_id, "delete", nuuid, snap_before, snap_sha)
+    backup_payload = {
+        "operationId": op_id,
+        "action": "delete",
+        "nodeUuid": nuuid,
+        "ipv4": ipv4,
+        "address": node.get("address"),
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "backupDir": backup_dir,
+        "createdAt": _iso(),
+        "sha256": snap_sha,
+        "snapshot": snap_before,
+        "rolledBack": False,
+    }
+    _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+
+    try:
+        _stop_active_broker(nuuid)
+        _remove_persistent_fw_remote(remote, port)
+        new_ak, _ = rewrite_authorized_keys_for_panel(
+            snap_before["authorizedKeys"], key_type, key_blob, panel_ip, port, allow_forwarding=False
+        )
+        _write_authorized_keys_remote(remote, new_ak)
+        remote.run("true", timeout=15)
+        _state_file(directory, nuuid).unlink(missing_ok=True)
+        snap_after = _read_node_lifecycle_snapshot(remote)
+        key_after = inspect_panel_key_options(snap_after["authorizedKeys"], key_type, key_blob, panel_ip, port)
+        require(snap_after["fwScript"] is None and snap_after["fwUnit"] is None, "Не удалось удалить артефакты юнита на ноде.")
+        require(key_after["directOnly"], "Не удалось очистить опции туннеля у ключа панели.")
+    except Exception as exc:
+        try:
+            _restore_lifecycle_backup_remote(remote, backup_payload)
+            backup_payload["rolledBack"] = True
+            backup_payload["rolledBackAt"] = _iso()
+            _write_json(_lifecycle_backup_file(directory, op_id), backup_payload)
+        except Exception:
+            pass
+        if isinstance(exc, ManagementTunnelError):
+            raise
+        raise ManagementTunnelError("Удаление артефактов резервного туннеля не удалось; выполнен автоматический откат.") from None
+
+    return {
+        "status": "ok",
+        "action": "delete",
+        "operationId": op_id,
+        "nodeUuid": nuuid,
+        "managementPort": port,
+        "panelIp": panel_ip,
+        "switchedToDirect": switched_direct,
+        "backupDir": backup_dir,
+        "backupSha256": snap_sha,
+        "rollbackAvailable": True,
+        "keyAudit": key_after,
+    }
+
+
+def lifecycle_rollback(
+    panel,
+    operation_id: str,
+    *,
+    directory: Path = STATE_DIR,
+    remote_factory=ManagementRemote,
+) -> dict:
+    """Restore node authorized_keys, firewall rules, and persistent unit from an operation backup."""
+    bfile = _lifecycle_backup_file(directory, operation_id)
+    backup = _read_json(bfile)
+    require(isinstance(backup, dict) and backup.get("operationId") == operation_id, "Резервная копия операции не найдена.")
+    snap = backup.get("snapshot")
+    require(isinstance(snap, dict), "Резервная копия операции повреждена.")
+    expected_sha = _snapshot_checksum(snap)
+    require(backup.get("sha256") == expected_sha, "Контрольная сумма резервной копии не совпадает.")
+
+    remote = remote_factory(backup["ipv4"], backup["address"])
+    _restore_lifecycle_backup_remote(remote, backup)
+    remote.run("true", timeout=15)
+
+    backup["rolledBack"] = True
+    backup["rolledBackAt"] = _iso()
+    _write_json(bfile, backup)
+
+    return {
+        "status": "ok",
+        "action": "rollback",
+        "operationId": operation_id,
+        "rolledBackAction": backup.get("action"),
+        "nodeUuid": backup["nodeUuid"],
+        "backupDir": backup.get("backupDir"),
+        "restoredSha256": expected_sha,
+    }
+
+# ---------------------------------------------------------------------------
 # ops_daemon dispatch entry point
 # ---------------------------------------------------------------------------
 
@@ -1660,6 +2925,89 @@ def dispatch(
     if action == "tunnels.management.firewall.rollback":
         _exact_keys(payload, {"operationId"})
         return firewall_rollback(
+            panel,
+            payload["operationId"],
+            directory=directory,
+            remote_factory=remote_factory,
+        )
+    if action == "tunnels.management.check":
+        _exact_keys(payload, {"nodeUuid"})
+        return lifecycle_check(
+            panel,
+            payload["nodeUuid"],
+            directory=directory,
+            remote_factory=remote_factory,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.enable.plan":
+        _exact_keys(payload, {"nodeUuid"})
+        return lifecycle_enable_plan(
+            panel,
+            payload["nodeUuid"],
+            directory=directory,
+            remote_factory=remote_factory,
+            direct_probe_fn=direct_probe_fn,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.enable.apply":
+        _exact_keys(payload, {"planId"})
+        return lifecycle_enable_apply(
+            panel,
+            payload["planId"],
+            directory=directory,
+            remote_factory=remote_factory,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.disable.plan":
+        _exact_keys(payload, {"nodeUuid"})
+        return lifecycle_disable_plan(
+            panel,
+            payload["nodeUuid"],
+            directory=directory,
+            remote_factory=remote_factory,
+            direct_probe_fn=direct_probe_fn,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.disable.apply":
+        _exact_keys(payload, {"planId"})
+        return lifecycle_disable_apply(
+            panel,
+            payload["planId"],
+            directory=directory,
+            remote_factory=remote_factory,
+            direct_probe_fn=direct_probe_fn,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.delete.plan":
+        _exact_keys(payload, {"nodeUuid"})
+        return lifecycle_delete_plan(
+            panel,
+            payload["nodeUuid"],
+            directory=directory,
+            remote_factory=remote_factory,
+            direct_probe_fn=direct_probe_fn,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.delete.apply":
+        _exact_keys(payload, {"planId"})
+        return lifecycle_delete_apply(
+            panel,
+            payload["planId"],
+            directory=directory,
+            remote_factory=remote_factory,
+            direct_probe_fn=direct_probe_fn,
+            panel_ip_fn=panel_ip_fn,
+            enrolled_fn=enrolled_fn,
+        )
+    if action == "tunnels.management.rollback":
+        _exact_keys(payload, {"operationId"})
+        return lifecycle_rollback(
             panel,
             payload["operationId"],
             directory=directory,
