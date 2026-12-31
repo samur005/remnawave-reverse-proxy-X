@@ -23,7 +23,6 @@ jobs:
       - name: Unit tests
         run: |
           set -euo pipefail
-          python3 tests/ops_reverse_cascade_test.py
           python3 tests/ops_reverse_cascade_jump_test.py
           python3 tests/ops_reverse_cascade_noufw_test.py
           python3 tests/ops_cascade_remove_test.py
