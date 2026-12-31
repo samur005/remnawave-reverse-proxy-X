@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="ee27798e60f8d068bf394d4058369562c50471f8"
+RWX_MAINTENANCE_COMMIT="a8cc4e4c4477b0f3528a36c88158b89737ba7dd7"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -60,7 +60,7 @@ f68c25ee474dc152b18ed5931803728b290fe5920e5d6498c56f28e0d1a8cb6f  ops_daemon.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
 14ae771c7d8ed55a951062cab98b1a6a92f9d170270b74188a4b14229a612de1  ops_bridge.py
-2786579d2d2927b12e87a3e5637f467c8c35a47d854c0b5c1cbab11516a1c690  ops_reverse_cascade.py
+115c01103501a9a60b03c2cbc661901c972904bba751e10d30b4c5a9ca4ff491  ops_reverse_cascade.py
 01e007f2d4185e058f7b02682ec796ce8b784d1a84a271b3dd7f43dbfba7e2f8  ops_ssh_enrollment.py
 3f9ec47bc5ffe2528c9c584161aa7e658fe2f772a837144a5da8818885f04e7d  ops_node_install.py
 6ce2e5aebd459f11ea65af92c2feea5bf08a4c1721991a21e51a83c8862becd9  ops_warp.py
