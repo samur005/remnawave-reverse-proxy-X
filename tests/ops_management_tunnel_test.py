@@ -1,3 +1,5 @@
+from pathlib import Path
+import shutil
 import hashlib
 import http.server
 import json
@@ -397,6 +399,332 @@ class TestManagementTunnel(unittest.TestCase):
             self._dispatch("tunnels.management.status", {"nodeUuid": NODE_UUID, "sshCommand": "id"})
         with self.assertRaises(ValueError):
             self._dispatch("tunnels.management.shell", {})
+
+
+
+
+class FakeLifecycleRemote:
+    """In-memory node state simulator for reserve SSH tunnel lifecycle tests."""
+
+    def __init__(self, state: dict):
+        self.state = state
+
+    def run(self, script: str, timeout: int = 20) -> str:
+        if not self.state.get("ssh_ok", True):
+            raise m.ManagementTunnelError("SSH unreachable")
+        return "ok"
+
+    def panel_public_key(self) -> tuple[str, str]:
+        return self.state["key_type"], self.state["key_blob"]
+
+    def read_lifecycle_snapshot(self) -> dict:
+        return {
+            "authorizedKeys": self.state["authorized_keys"],
+            "iptables": self.state["iptables"],
+            "ip6tables": self.state.get("ip6tables", ""),
+            "ufw": self.state.get("ufw", "Status: inactive\n"),
+            "fwScript": self.state.get("fw_script"),
+            "fwUnit": self.state.get("fw_unit"),
+            "unitEnabled": self.state.get("unit_enabled", "absent"),
+            "systemdRunning": True,
+        }
+
+    def save_lifecycle_backup(self, bdir, op_id, action, node_uuid, snapshot, sha):
+        self.state.setdefault("backups", {})[op_id] = {
+            "bdir": bdir,
+            "action": action,
+            "nodeUuid": node_uuid,
+            "snapshot": dict(snapshot),
+            "sha": sha,
+        }
+
+    def write_authorized_keys(self, new_text: str):
+        self.state["authorized_keys"] = new_text
+
+    def install_persistent_fw(self, script_text: str, unit_text: str):
+        self.state["fw_script"] = script_text
+        self.state["fw_unit"] = unit_text
+        self.state["unit_enabled"] = "enabled"
+        # Simulate applying script_text mode to iptables/ip6tables while preserving non-product rules.
+        port = self.state["port"]
+        panel_ip = self.state["panel_ip"]
+        mode = "reserve" if "MODE=reserve" in script_text else "direct"
+        kept = []
+        in_filter = False
+        for raw in self.state["iptables"].splitlines():
+            line = raw.strip()
+            if line == "*filter":
+                in_filter = True
+                kept.append(raw)
+                continue
+            if line.startswith("*"):
+                in_filter = False
+                kept.append(raw)
+                continue
+            if in_filter and line == "COMMIT":
+                if mode == "reserve":
+                    kept.append(f'-A INPUT -i lo -p tcp -m tcp --dport {port} -m comment --comment "rwx-mgmt-lo" -j ACCEPT')
+                kept.append(f'-A INPUT -s {panel_ip}/32 -p tcp -m tcp --dport {port} -m comment --comment "rwx-mgmt-panel" -j ACCEPT')
+                kept.append(f'-A INPUT ! -s {panel_ip}/32 -p tcp -m tcp --dport {port} -m comment --comment "rwx-mgmt-drop" -j DROP')
+                in_filter = False
+                kept.append(raw)
+                continue
+            if in_filter and line.startswith("-A INPUT ") and m._is_tcp_port_match(line, port) and m._is_product_fw_comment(line):
+                continue
+            kept.append(raw)
+        self.state["iptables"] = "\n".join(kept) + "\n"
+        self.state["ip6tables"] = (
+            "*filter\n:INPUT ACCEPT [0:0]\n"
+            f'-A INPUT -p tcp -m tcp --dport {port} -m comment --comment "rwx-mgmt-drop" -j DROP\n'
+            "COMMIT\n"
+        )
+
+    def remove_persistent_fw(self, port: int):
+        self.state["fw_script"] = None
+        self.state["fw_unit"] = None
+        self.state["unit_enabled"] = "absent"
+        kept = []
+        in_filter = False
+        for raw in self.state["iptables"].splitlines():
+            line = raw.strip()
+            if line == "*filter":
+                in_filter = True
+                kept.append(raw)
+                continue
+            if line.startswith("*") or line == "COMMIT":
+                in_filter = False
+                kept.append(raw)
+                continue
+            if in_filter and line.startswith("-A INPUT ") and m._is_tcp_port_match(line, port) and m._is_product_fw_comment(line):
+                continue
+            kept.append(raw)
+        self.state["iptables"] = "\n".join(kept) + "\n"
+        self.state["ip6tables"] = "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n"
+
+    def restore_lifecycle_backup(self, backup_payload: dict):
+        snap = backup_payload["snapshot"]
+        self.state["authorized_keys"] = snap["authorizedKeys"]
+        self.state["iptables"] = snap["iptables"]
+        self.state["ip6tables"] = snap["ip6tables"]
+        self.state["ufw"] = snap["ufw"]
+        self.state["fw_script"] = snap["fwScript"]
+        self.state["fw_unit"] = snap["fwUnit"]
+        self.state["unit_enabled"] = snap["unitEnabled"]
+
+    def probe_loopback_tls(self, port: int, timeout: float = 8.0) -> dict:
+        if self.state.get("force_forward_fail"):
+            return {"ok": False, "fingerprint": None, "mtlsRejected": False, "reason": "forced_fail"}
+        key_audit = m.inspect_panel_key_options(
+            self.state["authorized_keys"],
+            self.state["key_type"],
+            self.state["key_blob"],
+            self.state["panel_ip"],
+            port,
+        )
+        fw_audit = m.audit_iptables(self.state["iptables"], self.state["panel_ip"], port)
+        if key_audit["readyForReserve"] and fw_audit["loopbackAllowed"]:
+            return {"ok": True, "fingerprint": "a" * 64, "mtlsRejected": True, "reason": "ok"}
+        return {"ok": False, "fingerprint": None, "mtlsRejected": False, "reason": "blocked"}
+
+
+class LifecycleAutomationTests(unittest.TestCase):
+    PANEL_KEY_TYPE = "ssh-ed25519"
+    PANEL_KEY_BLOB = "AAAAC3NzaC1lZDI1NTE5AAAAIKNy8snEHYYF6LJJuJu0nv7B3iYc62DYX2unMwfCd+W+"
+    FOREIGN_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIForeignAdminKey1234567890 admin@ops"
+
+    def setUp(self):
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="rwx-mgmt-life-"))
+        self.state_dir = self.tmpdir / "state"
+        self.panel = FakePanel(2222, "150.241.93.97")
+        self.panel._nodes[NODE_UUID]["isConnected"] = True
+        self.node_state = {
+            "port": 2222,
+            "panel_ip": PANEL_IP,
+            "key_type": self.PANEL_KEY_TYPE,
+            "key_blob": self.PANEL_KEY_BLOB,
+            "authorized_keys": (
+                f"{self.FOREIGN_KEY}\n"
+                f'restrict,from="{PANEL_IP}" {self.PANEL_KEY_TYPE} {self.PANEL_KEY_BLOB} remnawave-bridge-abc123\n'
+            ),
+            "iptables": (
+                "*filter\n"
+                ":INPUT ACCEPT [0:0]\n"
+                "-A INPUT -p tcp --dport 22 -j ACCEPT\n"
+                "-A INPUT -p tcp --dport 443 -m comment --comment \"xray-inbound\" -j ACCEPT\n"
+                "-A INPUT -p udp --dport 2222 -j ACCEPT\n"
+                f'-A INPUT -s {PANEL_IP}/32 -d 150.241.93.97/32 -p tcp -m tcp --dport 2222 -m comment --comment "Japan-Remnawave" -j ACCEPT\n'
+                '-A INPUT ! -s 94.232.42.146/32 -p tcp -m tcp --dport 2222 -m comment --comment "rn-api" -j DROP\n'
+                "COMMIT\n"
+            ),
+            "ip6tables": "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n",
+            "ufw": "Status: inactive\n",
+            "fw_script": None,
+            "fw_unit": None,
+            "unit_enabled": "absent",
+            "enrolled": True,
+        }
+
+    def tearDown(self):
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _d(self, action, payload):
+        return m.dispatch(
+            action,
+            payload,
+            directory=self.state_dir,
+            panel_factory=lambda: self.panel,
+            remote_factory=lambda ipv4, addr: FakeLifecycleRemote(self.node_state),
+            direct_probe_fn=lambda host, port: {"ok": True, "fingerprint": "a" * 64, "mtlsRejected": True, "reason": "ok"},
+            panel_ip_fn=lambda: PANEL_IP,
+            enrolled_fn=lambda ipv4, addr: self.node_state.get("enrolled", True),
+        )
+
+    def test_full_lifecycle_enable_check_disable_enable_rollback_delete_and_idempotency(self):
+        # 1. Initial check -> not ready
+        c0 = self._d("tunnels.management.check", {"nodeUuid": NODE_UUID})
+        self.assertEqual(c0["status"], "ok")
+        self.assertFalse(c0["allPassed"])
+        self.assertTrue(c0["checks"]["enrolled"])
+        self.assertFalse(c0["checks"]["keyOptionsOk"])
+        self.assertFalse(c0["checks"]["persistentUnitInstalled"])
+
+        # 2. Enable plan -> apply
+        ep = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        self.assertTrue(ep["safeToApply"])
+        ea = self._d("tunnels.management.enable.apply", {"planId": ep["planId"]})
+        self.assertEqual(ea["status"], "ok")
+        self.assertTrue(ea["rollbackAvailable"])
+        self.assertTrue(ea["check"]["allPassed"])
+        self.assertEqual(ea["check"]["lifecycleState"], "enabled")
+        # Foreign key, SSH 22, Xray 443, UDP 2222, Japan-Remnawave preserved; stale 94.232.42.146 removed
+        self.assertIn(self.FOREIGN_KEY, self.node_state["authorized_keys"])
+        self.assertIn("-p tcp --dport 22 -j ACCEPT", self.node_state["iptables"])
+        self.assertIn("xray-inbound", self.node_state["iptables"])
+        self.assertIn("-p udp --dport 2222 -j ACCEPT", self.node_state["iptables"])
+        self.assertIn("Japan-Remnawave", self.node_state["iptables"])
+        self.assertNotIn("94.232.42.146", self.node_state["iptables"])
+        self.assertIn(ea["operationId"], self.node_state["backups"])
+
+        # 3. Idempotent enable
+        ep2 = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        ea2 = self._d("tunnels.management.enable.apply", {"planId": ep2["planId"]})
+        self.assertTrue(ea2["check"]["allPassed"])
+        self.assertEqual(self.node_state["authorized_keys"].count(self.PANEL_KEY_BLOB), 1)
+
+        # 4. Disable plan -> apply
+        dp = self._d("tunnels.management.disable.plan", {"nodeUuid": NODE_UUID})
+        self.assertTrue(dp["safeToApply"])
+        da = self._d("tunnels.management.disable.apply", {"planId": dp["planId"]})
+        self.assertEqual(da["status"], "ok")
+        self.assertTrue(da["keyAudit"]["directOnly"])
+        self.assertFalse(da["firewallAudit"]["loopbackAllowed"])
+        self.assertTrue(da["firewallAudit"]["currentPanelAllowed"])
+        self.assertIn(self.FOREIGN_KEY, self.node_state["authorized_keys"])
+        c_dis = self._d("tunnels.management.check", {"nodeUuid": NODE_UUID})
+        self.assertEqual(c_dis["lifecycleState"], "disabled")
+        self.assertFalse(c_dis["checks"]["keyOptionsOk"])
+
+        # 5. Re-enable then rollback to disabled state
+        ep3 = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        ea3 = self._d("tunnels.management.enable.apply", {"planId": ep3["planId"]})
+        self.assertTrue(ea3["check"]["allPassed"])
+        rb = self._d("tunnels.management.rollback", {"operationId": ea3["operationId"]})
+        self.assertEqual(rb["status"], "ok")
+        self.assertEqual(rb["rolledBackAction"], "enable")
+        c_rb = self._d("tunnels.management.check", {"nodeUuid": NODE_UUID})
+        self.assertEqual(c_rb["lifecycleState"], "disabled")
+
+        # 6. Delete plan -> apply (idempotent, preserves foreign key and Japan-Remnawave)
+        delp = self._d("tunnels.management.delete.plan", {"nodeUuid": NODE_UUID})
+        self.assertTrue(delp["safeToApply"])
+        dela = self._d("tunnels.management.delete.apply", {"planId": delp["planId"]})
+        self.assertEqual(dela["status"], "ok")
+        self.assertIsNone(self.node_state["fw_script"])
+        self.assertIsNone(self.node_state["fw_unit"])
+        self.assertEqual(self.node_state["unit_enabled"], "absent")
+        self.assertIn("Japan-Remnawave", self.node_state["iptables"])
+        self.assertIn("-p tcp --dport 22 -j ACCEPT", self.node_state["iptables"])
+        self.assertIn(self.FOREIGN_KEY, self.node_state["authorized_keys"])
+        self.assertNotIn("rwx-mgmt-", self.node_state["iptables"])
+
+        # Second delete is idempotent
+        delp2 = self._d("tunnels.management.delete.plan", {"nodeUuid": NODE_UUID})
+        dela2 = self._d("tunnels.management.delete.apply", {"planId": delp2["planId"]})
+        self.assertEqual(dela2["status"], "ok")
+
+    def test_refuses_foreign_and_ambiguous_firewall_rules(self):
+        cases = [
+            '-A INPUT -p tcp -m tcp --dport 2222 -m comment --comment "corp-fw" -j DROP',
+            '-A INPUT -p tcp -m tcp --dport 2222 -j CUSTOM_GUARD',
+            '-A INPUT -s 198.51.100.7/32 -p tcp -m tcp --dport 2222 -m comment --comment "third-party" -j ACCEPT',
+        ]
+        for foreign_rule in cases:
+            with self.subTest(foreign_rule=foreign_rule):
+                orig_ipt = (
+                    "*filter\n:INPUT ACCEPT [0:0]\n"
+                    f"{foreign_rule}\n"
+                    "COMMIT\n"
+                )
+                self.node_state["iptables"] = orig_ipt
+                orig_ak = self.node_state["authorized_keys"]
+                for kind in ("enable", "disable", "delete"):
+                    plan = self._d(f"tunnels.management.{kind}.plan", {"nodeUuid": NODE_UUID})
+                    self.assertFalse(plan["safeToApply"])
+                    self.assertTrue(len(plan["foreignRules"]) >= 1)
+                    with self.assertRaises(m.ManagementTunnelError):
+                        self._d(f"tunnels.management.{kind}.apply", {"planId": plan["planId"]})
+                self.assertEqual(self.node_state["iptables"], orig_ipt)
+                self.assertEqual(self.node_state["authorized_keys"], orig_ak)
+
+    def test_refuses_when_not_enrolled_or_key_missing_or_check_fails(self):
+        # Not enrolled
+        self.node_state["enrolled"] = False
+        c = self._d("tunnels.management.check", {"nodeUuid": NODE_UUID})
+        self.assertFalse(c["checks"]["enrolled"])
+        self.assertEqual(c["lifecycleState"], "not_configured")
+        with self.assertRaises(m.ManagementTunnelError):
+            self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+
+        # Enrolled but panel key missing from authorized_keys
+        self.node_state["enrolled"] = True
+        self.node_state["authorized_keys"] = f"{self.FOREIGN_KEY}\n"
+        ep = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        self.assertFalse(ep["safeToApply"])
+
+        # Auto-rollback when post-enable check fails
+        self.node_state["authorized_keys"] = (
+            f"{self.FOREIGN_KEY}\n"
+            f'restrict,from="{PANEL_IP}" {self.PANEL_KEY_TYPE} {self.PANEL_KEY_BLOB} remnawave-bridge-abc123\n'
+        )
+        orig_ak = self.node_state["authorized_keys"]
+        orig_ipt = self.node_state["iptables"]
+        ep_ok = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        self.assertTrue(ep_ok["safeToApply"])
+        self.node_state["force_forward_fail"] = True
+        with self.assertRaises(m.ManagementTunnelError):
+            self._d("tunnels.management.enable.apply", {"planId": ep_ok["planId"]})
+        # Restored automatically
+        self.assertEqual(self.node_state["authorized_keys"], orig_ak)
+        self.assertEqual(self.node_state["iptables"], orig_ipt)
+        self.assertIsNone(self.node_state["fw_script"])
+
+    def test_rollback_rejects_unknown_or_corrupted_backup(self):
+        with self.assertRaises(m.ManagementTunnelError):
+            self._d("tunnels.management.rollback", {"operationId": "f" * 32})
+        ep = self._d("tunnels.management.enable.plan", {"nodeUuid": NODE_UUID})
+        ea = self._d("tunnels.management.enable.apply", {"planId": ep["planId"]})
+        bfile = self.state_dir / "lifecycle-backups" / f"{ea['operationId']}.json"
+        data = json.loads(bfile.read_text())
+        data["snapshot"]["authorizedKeys"] += "# tampered\n"
+        bfile.write_text(json.dumps(data))
+        with self.assertRaises(m.ManagementTunnelError):
+            self._d("tunnels.management.rollback", {"operationId": ea["operationId"]})
+
+    def test_generated_persistent_script_passes_dash_syntax(self):
+        for mode in ("reserve", "direct"):
+            sc = m.build_persistent_fw_script(PANEL_IP, 2222, mode)
+            res = subprocess.run(["sh", "-n"], input=sc, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":
