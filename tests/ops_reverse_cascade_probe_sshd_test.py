@@ -98,7 +98,7 @@ class ProbeRealSshdTest(unittest.TestCase):
             self.assertIn(PUB, script)
             script = script.replace(PUB, pub)
             script = script.replace("ListenAddress 0.0.0.0", "ListenAddress 127.0.0.1")
-            script = script.replace("Port 24223", "Port %d" % LAB_PORT)
+            script = script.replace("24223", str(LAB_PORT))  # Port line and the ss listener check
             script = script.replace('from="' + JUMP + '"', 'from="127.0.0.1"')
             dirs = []
             try:
