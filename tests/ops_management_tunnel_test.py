@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import urllib.parse
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "src/modules"))
@@ -347,6 +348,9 @@ class TestManagementTunnel(unittest.TestCase):
         self.assertIsNotNone(node_proxy)
         self.assertTrue(node_proxy.startswith("socks5://rwx-"))
         self.assertNotIn("socks5h://", json.dumps(applied))
+        self.assertNotIn("socks5://", json.dumps(applied))
+        self.assertTrue(urllib.parse.urlparse(node_proxy).password not in json.dumps(applied),
+                        "Proxy credentials leaked into the apply response")
 
         # 5. Manual return (disable) restores direct route and stops broker
         disabled = self._dispatch("tunnels.management.disable", {"nodeUuid": NODE_UUID})
