@@ -17,7 +17,7 @@ import ops_backup_checker
 import ops_bridge as b
 import ops_reverse_cascade as r
 
-ACTIONS = frozenset("tunnels.direct."+x for x in ("catalog","plan","apply","status","recover"))
+ACTIONS = frozenset("tunnels.direct."+x for x in ("catalog","plan","apply","status","recover","remove.plan","remove.apply"))
 # Release gate: enable only after end-to-end remote qualification, not via a request.
 SUPPORTED = ACTIONS
 STATE_DIR = Path("/var/lib/remnawave-maintenance/direct-cascades")
@@ -356,7 +356,7 @@ def dispatch(action,payload,*,directory=STATE_DIR,panel_factory=b.Panel,remote_f
                 used=b.existing_ports(p["config"])|{n.get("port"),2222}
                 node["suggestedClientPort"]=next((port for port in (8444,10443,14443,18443,24443,*range(30000,30101)) if port not in used),None)
                 node["suggestedExitPort"]=next((port for port in (20080,20443,28443,*range(30101,30201)) if port not in used),None)
-            return {**cat,"pendingOperations":pending,"managedCascades":[_summary(d) for d in ops if d.get("status")=="ok"]}
+            return {**cat,"pendingOperations":pending,"managedCascades":[_summary(d) for d in ops if d.get("status") in ("ok","remove_intervention_required")]}
         if action in ("tunnels.direct.status","tunnels.direct.recover"):
             if set(payload)!={"operationId"} or not isinstance(payload["operationId"],str) or not ID.fullmatch(payload["operationId"]):
                 raise ValueError("Invalid operation ID")
@@ -367,6 +367,20 @@ def dispatch(action,payload,*,directory=STATE_DIR,panel_factory=b.Panel,remote_f
             j=r.Journal(directory/("operation-"+d["id"]+".json"),d)
             success=j.rollback(panel,remote_factory)
             return {"status":"ok" if success else "error","operationId":d["id"],"rollback":j.data["status"]}
+        if action=="tunnels.direct.remove.plan":
+            if set(payload)!={"operationId"} or not isinstance(payload["operationId"],str) or not ID.fullmatch(payload["operationId"]):
+                raise ValueError("Invalid operation ID")
+            d=next((v for v in ops if v["id"]==payload["operationId"]),None)
+            require(d,"Журнал каскада не найден.")
+            return b.plan_remove(panel,directory,d,"direct")
+        if action=="tunnels.direct.remove.apply":
+            if set(payload)!={"planId"} or not isinstance(payload["planId"],str) or not ID.fullmatch(payload["planId"]):
+                raise ValueError("Invalid plan ID")
+            op_id=b._consume_remove_plan(directory,payload["planId"],"direct")
+            d=next((v for v in ops if v["id"]==op_id),None)
+            require(d,"Журнал каскада не найден.")
+            return b.apply_remove(panel,directory,directory/("operation-"+d["id"]+".json"),d,"direct",
+                                  remote_factory=remote_factory,backup_create=backup_create)
         require(not pending,"Сначала восстановите незавершённую операцию каскада.")
         if action=="tunnels.direct.plan":
             spec=validate_spec(payload); ident=uuid.uuid4().hex
