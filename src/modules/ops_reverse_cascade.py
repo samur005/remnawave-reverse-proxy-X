@@ -1053,6 +1053,10 @@ printf 'VERIFY_DONE\n'
         return base
 
 
+# Lifetime of the ephemeral probe sshd on the entry node, in seconds.
+PROBE_SSHD_TTL = 120
+
+
 def _e2e_jump_probe(re, rx, rj, *, entry_ip, entry_ssh_port, cascade_ssh_port, exit_egress, jump_info, existing_cascade=False):
     """Run a real end-to-end SSH handshake exit -> (jump) -> entry using an
     ephemeral keypair and temporary restricted authorized_keys line on jump.
@@ -1095,7 +1099,7 @@ umask 077
 rm -rf -- {entry_dir}
 mkdir -m 0700 {entry_dir}
 ssh-keygen -q -t ed25519 -N '' -C {probe_comment} -f {entry_dir}/host_key
-printf 'from="{jip}",restrict %s %s\n' {shlex.quote(probe_pub)} {probe_comment} > {entry_dir}/ak
+printf 'from="{jip}",restrict,command="/bin/echo RWX_PROBE_OK" %s %s\n' {shlex.quote(probe_pub)} {probe_comment} > {entry_dir}/ak
 chmod 600 {entry_dir}/ak
 cat > {entry_dir}/sshd_config <<'CFG'
 Port {cascade_ssh_port}
@@ -1118,6 +1122,9 @@ StrictModes no
 CFG
 /usr/sbin/sshd -t -f {entry_dir}/sshd_config
 /usr/sbin/sshd -f {entry_dir}/sshd_config
+# Short-lived even if the caller dies before cleanup: stop only this probe sshd.
+setsid sh -c 'sleep {PROBE_SSHD_TTL}; pp=$(cat {entry_dir}/sshd.pid 2>/dev/null) || exit 0
+  [ -n "$pp" ] && grep -Fqa -- {entry_dir}/sshd_config /proc/"$pp"/cmdline && kill "$pp"' </dev/null >/dev/null 2>&1 &
 for i in 1 2 3 4 5; do [ -n "$(ss -H -ltn 'sport = :{cascade_ssh_port}')" ] && break; sleep 0.3; done
 [ -n "$(ss -H -ltn 'sport = :{cascade_ssh_port}')" ]
 cat {entry_dir}/host_key.pub
