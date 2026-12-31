@@ -1,0 +1,38 @@
+name: Reverse cascade jump probe lab (real OpenSSH)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/ops_reverse_cascade.py'
+      - 'tests/ops_reverse_cascade*.py'
+      - 'tests/ops_cascade_remove_test.py'
+      - '.github/workflows/reverse-cascade-probe-lab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe-and-cascade-sshd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          python3 tests/ops_reverse_cascade_jump_test.py
+          python3 tests/ops_reverse_cascade_noufw_test.py
+          python3 tests/ops_cascade_remove_test.py
+          python3 tests/ops_reverse_cascade_probe_sshd_test.py
+      - name: Real sshd probe and cascade login (runner OpenSSH)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server iproute2 >/dev/null
+          sudo mkdir -p /run/sshd
+          /usr/sbin/sshd -V 2>&1 || true
+          sudo python3 tests/ops_reverse_cascade_probe_sshd_test.py -v
+          ! sudo ss -ltn | grep -Eq ':242(29|30) '
