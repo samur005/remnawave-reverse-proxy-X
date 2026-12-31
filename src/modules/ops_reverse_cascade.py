@@ -441,7 +441,16 @@ class CascadeRemote(b.Remote):
                 self.ssh_port = int(self.argv[i + 1])
                 break
 
+    # Panel -> node SSH (notably the RU entry reached from the Japan panel) is
+    # sometimes slow: a successful login plus a short command was measured at
+    # 19-31 s while other calls finish in 3-4 s. The inherited default of 25 s
+    # (and explicit 15-20 s limits) therefore aborted cascade preflight with
+    # "SSH timeout" although the node answered. Every cascade remote call gets
+    # at least this budget; checks themselves are unchanged.
+    MIN_RUN_TIMEOUT = 90
+
     def run(self, script, timeout=25):
+        timeout = max(timeout, self.MIN_RUN_TIMEOUT)
         if getattr(self, "is_panel", False):
             try:
                 result = subprocess.run(
