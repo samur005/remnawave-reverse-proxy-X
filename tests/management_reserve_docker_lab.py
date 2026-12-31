@@ -8,11 +8,13 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import re
 import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 root = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "src/modules"))
@@ -149,6 +151,12 @@ class SyntheticPanel:
 
     def set_node_proxy_url(self, nuuid, proxy_url):
         assert nuuid == NODE_UUID
+        # Match backend-X UpdateNode validation (libs/contract/commands/nodes/update.command.ts).
+        if proxy_url is not None:
+            assert isinstance(proxy_url, str) and re.fullmatch(
+                r"socks5://(?:[^:@/\s]+(?::[^@/\s]*)?@)?[^:@/\s]+:[0-9]{1,5}",
+                proxy_url,
+            ), "Expected socks5://[user:pass@]host:port"
         self._node["proxyUrl"] = proxy_url
         return dict(self._node)
 
@@ -203,8 +211,28 @@ def main():
         assert pl["status"] == "ok" and pl["safeToApply"] is True
         ap = run_action("tunnels.management.apply", {"planId": pl["planId"]})
         assert ap["status"] == "ok" and ap["routeState"] == "switched_reverse"
-        assert panel.node(NODE_UUID)["proxyUrl"].startswith("socks5h://rwx-")
-        assert "socks5h://" not in json.dumps(ap)
+        proxy_url = panel.node(NODE_UUID)["proxyUrl"]
+        assert proxy_url.startswith("socks5://rwx-")
+        parsed_proxy = urllib.parse.urlparse(proxy_url)
+        assert parsed_proxy.hostname == ap["brokerHost"]
+        assert parsed_proxy.port == ap["brokerPort"]
+        assert parsed_proxy.username and parsed_proxy.password
+        # The URL stored by the panel must reach the same node through the real broker.
+        proxy_probe = m.probe_via_socks5h(
+            parsed_proxy.hostname,
+            parsed_proxy.port,
+            parsed_proxy.username,
+            parsed_proxy.password,
+            "127.0.0.1",
+            node_port,
+        )
+        assert proxy_probe["ok"] is True, proxy_probe
+        assert proxy_probe["fingerprint"] == ap["tlsFingerprint"]
+        assert proxy_probe["mtlsRejected"] is True
+        response = json.dumps(ap)
+        assert "socks5h://" not in response and "socks5://" not in response
+        assert proxy_url not in response
+        assert parsed_proxy.password not in response
 
         dis = run_action("tunnels.management.disable", {"nodeUuid": NODE_UUID})
         assert dis["status"] == "ok" and dis["routeState"] == "switched_direct"
