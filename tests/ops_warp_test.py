@@ -177,4 +177,160 @@ class WarpPanelTest(unittest.TestCase):
             apply.assert_not_called();self.assertFalse((Path(d)/('plan-'+ident+'.json')).exists())
 
 
+
+
+class WarpInstallUninstallTest(unittest.TestCase):
+    def test_pins_match_edition_sh(self):
+        ed = (Path(__file__).resolve().parents[1] / 'src/modules/edition.sh').read_text('utf-8')
+        self.assertIn(f'RWX_WARP_UPSTREAM_VERSION="{r.PINNED_UPSTREAM_VERSION}"', ed)
+        self.assertIn(f'RWX_WARP_UPSTREAM_COMMIT="{r.PINNED_UPSTREAM}"', ed)
+        self.assertIn(f'RWX_WARP_INSTALL_SH_SHA256="{r.PINNED_INSTALL_SH_SHA256}"', ed)
+        self.assertIn(f'RWX_WARP_WGCF_VERSION="{r.PINNED_WGCF_VERSION}"', ed)
+        self.assertIn(f'RWX_WARP_WGCF_AMD64_SHA256="{r.PINNED_WGCF_ARCH["x86_64"][1]}"', ed)
+        self.assertIn(f'RWX_WARP_WGCF_ARM64_SHA256="{r.PINNED_WGCF_ARCH["aarch64"][1]}"', ed)
+        self.assertIn(f'RWX_WARP_WGCF_ARMV7_SHA256="{r.PINNED_WGCF_ARCH["armv7l"][1]}"', ed)
+
+    def test_render_warp_conf_strips_ipv6_and_dns(self):
+        profile = (
+            f'[Interface]\n'
+            f'PrivateKey = {KEY}\n'
+            f'Address = 172.16.0.2/32, 2606:4700:110:8a36::2/128\n'
+            f'DNS = 1.1.1.1\n'
+            f'MTU = 1280\n\n'
+            f'[Peer]\n'
+            f'PublicKey = {KEY}\n'
+            f'AllowedIPs = 0.0.0.0/0, ::/0\n'
+            f'Endpoint = engage.cloudflareclient.com:2408\n'
+        ).encode('utf-8')
+        rendered = r.render_warp_conf(profile)
+        self.assertTrue(r.valid_config(rendered))
+        self.assertIn(b'Address = 172.16.0.2/32', rendered)
+        self.assertNotIn(b'2606:4700', rendered)
+        self.assertNotIn(b'DNS', rendered)
+        self.assertIn(b'Table = off', rendered)
+        self.assertIn(b'Endpoint = 162.159.192.1:2408', rendered)
+        self.assertIn(b'PersistentKeepalive = 25', rendered)
+
+    def test_render_warp_conf_rejects_missing_ipv4(self):
+        profile = f'[Interface]\nPrivateKey = {KEY}\nAddress = 2606:4700::2/128\nMTU = 1280\n[Peer]\nPublicKey = {KEY}\n'.encode()
+        with self.assertRaises(r.WarpError):
+            r.render_warp_conf(profile)
+
+    def test_extract_pinned_files_rejects_tampered(self):
+        with self.assertRaises(r.WarpError):
+            r.extract_pinned_files(b'#!/bin/bash\necho evil\n')
+
+    def test_parse_install_and_uninstall(self):
+        inst = {'nodeUuid': NODE, 'operation': 'install', 'active': True, 'autostart': True, 'watchdogMinutes': 5, 'domains': [], 'inbounds': []}
+        self.assertEqual(w.parse(inst), inst)
+        uninst = {'nodeUuid': NODE, 'operation': 'uninstall', 'active': False, 'autostart': False, 'watchdogMinutes': 0, 'domains': [], 'inbounds': [], 'keepAccount': True}
+        self.assertEqual(w.parse(uninst), uninst)
+        # Invalid combos
+        for bad in (
+            {**inst, 'active': False},
+            {**inst, 'keepAccount': True},
+            {**inst, 'domains': ['example.com'], 'inbounds': [IN]},
+            {**uninst, 'active': True},
+            {**uninst, 'autostart': True},
+            {**uninst, 'watchdogMinutes': 5},
+            {**uninst, 'keepAccount': 'yes'},
+        ):
+            with self.assertRaises(b.BridgeError):
+                w.parse(bad)
+
+    def test_uninstall_refused_when_profile_has_warp_route(self):
+        cfg_with_warp = copy.deepcopy(CONFIG)
+        cfg_with_warp['outbounds'].append(copy.deepcopy(w.OUTBOUND))
+        panel = Mock()
+        panel.node.return_value = {'uuid': NODE, 'name': 'n1', 'address': '1.2.3.4', 'isDisabled': False, 'isConnected': True,
+                                   'configProfile': {'activeConfigProfileUuid': PROF, 'activeInbounds': [IN]}}
+        panel.profile.return_value = {'uuid': PROF, 'name': 'p1', 'config': cfg_with_warp}
+        spec = w.parse({'nodeUuid': NODE, 'operation': 'uninstall', 'active': False, 'autostart': False, 'watchdogMinutes': 0, 'domains': [], 'inbounds': [], 'keepAccount': False})
+        with patch.object(b, 'resolve_node_address', return_value='1.2.3.4'), patch.object(b, 'Remote', return_value=Mock()), \
+             patch.object(w, 'ssh_helper', return_value={'installed': True, 'fingerprint': 'fp1'}):
+            with self.assertRaises(b.BridgeError) as ctx:
+                w.snapshot(panel, spec)
+            self.assertIn('маршрут WARP', str(ctx.exception))
+
+    def test_install_plan_apply_and_recover(self):
+        with tempfile.TemporaryDirectory() as td:
+            panel = Mock()
+            panel.node.return_value = {'uuid': NODE, 'name': 'n1', 'address': '1.2.3.4', 'isDisabled': False, 'isConnected': True,
+                                       'configProfile': {'activeConfigProfileUuid': PROF, 'activeInbounds': [IN]}}
+            panel.profile.return_value = {'uuid': PROF, 'name': 'p1', 'config': copy.deepcopy(CONFIG)}
+            remote_status = {'installed': False, 'fingerprint': 'fp0', 'hasAccount': False, 'arch': 'x86_64', 'archSupported': True}
+            pre_ok = {'ok': True, 'errors': [], 'arch': 'x86_64', 'freeMb': 2048, 'hasExistingAccount': False, 'wgInstalled': True, 'nftInstalled': True,
+                      'fingerprint': 'fp0', 'pinned': {'upstream': r.PINNED_UPSTREAM, 'upstreamVersion': '3.0', 'wgcfVersion': 'v2.3.1'}}
+            inst_ok = {'manageable': True, 'active': True, 'guardLoaded': True, 'probe': {'connected': True, 'mode': 'on'}, 'pinned': pre_ok['pinned']}
+            def fake_ssh(_rem, action, **_kw):
+                if action == 'status': return remote_status
+                if action == 'preflight_install': return pre_ok
+                if action == 'install': return inst_ok
+                raise AssertionError(action)
+            with patch.object(w, 'STATE_DIR', Path(td)), \
+                 patch.object(b, 'Panel', return_value=panel), \
+                 patch.object(b, 'resolve_node_address', return_value='1.2.3.4'), patch.object(b, 'Remote', return_value=Mock()), \
+                 patch.object(w, 'ssh_helper', side_effect=fake_ssh), \
+                 patch.object(w.ops_backup_checker, 'dispatch', return_value={'status': 'ok', 'pgRestoreList': True, 'backup': {'id': 'bk1'}}):
+                plan_res = w.dispatch('warp.plan', {'nodeUuid': NODE, 'operation': 'install', 'active': True, 'autostart': True, 'watchdogMinutes': 5, 'domains': [], 'inbounds': []})
+                self.assertEqual(plan_res['status'], 'ok')
+                self.assertEqual(plan_res['preflight']['arch'], 'x86_64')
+                apply_res = w.dispatch('warp.apply', {'planId': plan_res['planId']})
+                self.assertEqual(apply_res['status'], 'ok')
+                self.assertEqual(apply_res['probe']['mode'], 'on')
+
+    def test_install_failure_triggers_rollback(self):
+        with tempfile.TemporaryDirectory() as td:
+            panel = Mock()
+            panel.node.return_value = {'uuid': NODE, 'name': 'n1', 'address': '1.2.3.4', 'isDisabled': False, 'isConnected': True,
+                                       'configProfile': {'activeConfigProfileUuid': PROF, 'activeInbounds': [IN]}}
+            panel.profile.return_value = {'uuid': PROF, 'name': 'p1', 'config': copy.deepcopy(CONFIG)}
+            remote_status = {'installed': False, 'fingerprint': 'fp0', 'hasAccount': False, 'arch': 'x86_64', 'archSupported': True}
+            pre_ok = {'ok': True, 'errors': [], 'arch': 'x86_64', 'freeMb': 2048, 'hasExistingAccount': False, 'wgInstalled': True, 'nftInstalled': True, 'fingerprint': 'fp0', 'pinned': {}}
+            calls = []
+            def fake_ssh(_rem, action, **kw):
+                calls.append((action, kw))
+                if action == 'status': return remote_status
+                if action == 'preflight_install': return pre_ok
+                if action == 'install': raise b.BridgeError('Cloudflare не подтвердил выход')
+                if action == 'cleanup_partial': return {'installed': False, 'active': False, 'interface': False, 'guardLoaded': False}
+                raise AssertionError(action)
+            with patch.object(w, 'STATE_DIR', Path(td)), \
+                 patch.object(b, 'Panel', return_value=panel), \
+                 patch.object(b, 'resolve_node_address', return_value='1.2.3.4'), patch.object(b, 'Remote', return_value=Mock()), \
+                 patch.object(w, 'ssh_helper', side_effect=fake_ssh), \
+                 patch.object(w.ops_backup_checker, 'dispatch', return_value={'status': 'ok', 'pgRestoreList': True, 'backup': {'id': 'bk1'}}):
+                plan_res = w.dispatch('warp.plan', {'nodeUuid': NODE, 'operation': 'install', 'active': True, 'autostart': True, 'watchdogMinutes': 5, 'domains': [], 'inbounds': []})
+                apply_res = w.dispatch('warp.apply', {'planId': plan_res['planId']})
+                self.assertEqual(apply_res['status'], 'error')
+                self.assertEqual(apply_res['rollback'], 'complete')
+                self.assertTrue(any(a == 'cleanup_partial' and kw == {'preserveAccount': False} for a, kw in calls))
+
+    def test_uninstall_plan_and_apply_keep_account(self):
+        with tempfile.TemporaryDirectory() as td:
+            panel = Mock()
+            panel.node.return_value = {'uuid': NODE, 'name': 'n1', 'address': '1.2.3.4', 'isDisabled': False, 'isConnected': True,
+                                       'configProfile': {'activeConfigProfileUuid': PROF, 'activeInbounds': [IN]}}
+            panel.profile.return_value = {'uuid': PROF, 'name': 'p1', 'config': copy.deepcopy(CONFIG)}
+            remote_status = {'installed': True, 'fingerprint': 'fp1', 'hasAccount': True, 'arch': 'x86_64', 'archSupported': True}
+            def fake_ssh(_rem, action, **kw):
+                if action == 'status': return remote_status
+                if action == 'uninstall':
+                    self.assertTrue(kw['keepAccount'])
+                    return {'installed': False, 'active': False, 'guardLoaded': False, 'backupPath': '/var/lib/remnawave-warp-backups/uninstall-x', 'accountKept': True}
+                raise AssertionError(action)
+            with patch.object(w, 'STATE_DIR', Path(td)), \
+                 patch.object(b, 'Panel', return_value=panel), \
+                 patch.object(b, 'resolve_node_address', return_value='1.2.3.4'), patch.object(b, 'Remote', return_value=Mock()), \
+                 patch.object(w, 'ssh_helper', side_effect=fake_ssh), \
+                 patch.object(w.ops_backup_checker, 'dispatch', return_value={'status': 'ok', 'pgRestoreList': True, 'backup': {'id': 'bk2'}}):
+                plan_res = w.dispatch('warp.plan', {'nodeUuid': NODE, 'operation': 'uninstall', 'active': False, 'autostart': False, 'watchdogMinutes': 0, 'domains': [], 'inbounds': [], 'keepAccount': True})
+                self.assertEqual(plan_res['status'], 'ok')
+                self.assertTrue(plan_res['keepAccount'])
+                apply_res = w.dispatch('warp.apply', {'planId': plan_res['planId']})
+                self.assertEqual(apply_res['status'], 'ok')
+                self.assertTrue(apply_res['accountKept'])
+                self.assertIn('/var/lib/remnawave-warp-backups/', apply_res['nodeBackupPath'])
+
+
 if __name__=='__main__':unittest.main()

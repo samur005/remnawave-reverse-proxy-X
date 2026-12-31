@@ -26,6 +26,15 @@ RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
 RWX_MAINTENANCE_COMMIT="a8cc4e4c4477b0f3528a36c88158b89737ba7dd7"
 
+# Pinned WARP Native release artifacts (used by panel-driven ops_warp_remote.py)
+RWX_WARP_UPSTREAM_VERSION="3.0"
+RWX_WARP_UPSTREAM_COMMIT="0e72d8e594c6c22aecf2e0842c2730eb470e1a71"
+RWX_WARP_INSTALL_SH_SHA256="afd6db07d6739d0ff5b077f2787ebc6acf1ce83dcb5ffb9023e1a01b778c56c6"
+RWX_WARP_WGCF_VERSION="v2.3.1"
+RWX_WARP_WGCF_AMD64_SHA256="4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8"
+RWX_WARP_WGCF_ARM64_SHA256="710ab2d8ac145d81a4cf0c11bdb0e05914f77ae2a45f67b87e718d84b4cb7301"
+RWX_WARP_WGCF_ARMV7_SHA256="de57cf6cdc8678cb15ae1cde75dacca39959e30a3a27482a14b9828da2308f03"
+
 rwx_load_verified_image() (
     set -euo pipefail
     umask 077

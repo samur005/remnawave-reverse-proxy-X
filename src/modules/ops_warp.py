@@ -1,9 +1,10 @@
 """Admin-only WARP Native orchestration for a single enrolled node.
 
-The existing rr menu 6 remains the initial installation/uninstallation path:
-it performs package/DNS/root-script changes, which are not silently automated.
-The panel can manage an already installed, verified WARP Native service and its
-exact watchdog schedule, and add/remove isolated Xray domain routing rules.
+Supports panel-driven installation and uninstallation of the pinned, audited
+distillium/warp-native v3.0 release + pinned wgcf v2.3.1 binary (verified by
+exact SHA256 before writing or executing anything, without piping curl to sh or
+changing DNS), plus service/watchdog management and isolated Xray domain
+routing rules.
 """
 from __future__ import annotations
 
@@ -28,19 +29,27 @@ OUTBOUND={'tag':TAG,'protocol':'freedom','settings':{'domainStrategy':'ForceIPv4
           'streamSettings':{'sockopt':{'interface':'warp','mark':51888,'tcpFastOpen':True}}}
 DEFAULT_DOMAINS=['whoer.net','browserleaks.com','2ip.io','2ip.ru']
 BASE_KEYS={'active','autostart','watchdogMinutes'}
+ALL_OPS=('service','restart','route-add','route-update','route-remove','install','uninstall')
 # Only explicit domain suffixes. No regex, geosite, shell or user-defined URL.
 DOMAIN=re.compile(r'(?=.{1,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?\Z')
 require=b.require
 
 
 def parse(payload):
-    require(set(payload)=={'nodeUuid','operation','active','autostart','watchdogMinutes','domains','inbounds'},'Некорректные поля WARP.')
+    req_keys={'nodeUuid','operation','active','autostart','watchdogMinutes','domains','inbounds'}
+    keys=set(payload)
+    require(req_keys<=keys<=req_keys|{'keepAccount'},'Некорректные поля WARP.')
     ident=b.uid(payload['nodeUuid']); op=payload['operation']
-    require(op in ('service','restart','route-add','route-update','route-remove'),'Операция WARP не поддерживается.')
+    require(op in ALL_OPS,'Операция WARP не поддерживается.')
     require(type(payload['active']) is bool and type(payload['autostart']) is bool and type(payload['watchdogMinutes']) is int and payload['watchdogMinutes'] in INTERVALS,'Некорректные параметры службы.')
+    keep_account=payload.get('keepAccount',False)
+    require(type(keep_account) is bool,'Некорректный параметр keepAccount.')
+    require(not keep_account or op=='uninstall','Параметр keepAccount допустим только при удалении WARP.')
     target={k:payload[k] for k in BASE_KEYS}
     require(not target['watchdogMinutes'] or target['active'],'Watchdog разрешён только при запущенном интерфейсе.')
     require(op!='restart' or target['active'],'Нельзя перезапустить отключённый WARP.')
+    require(op!='install' or target['active'],'При установке интерфейс WARP должен быть включён.')
+    require(op!='uninstall' or (not target['active'] and not target['autostart'] and target['watchdogMinutes']==0),'Для удаления WARP параметры службы должны быть отключены.')
     ds=payload['domains']; ins=payload['inbounds']
     require(isinstance(ds,list) and len(ds)<=32 and isinstance(ins,list) and len(ins)<=64,'Слишком большой список маршрутов.')
     ds2=[]
@@ -50,7 +59,9 @@ def parse(payload):
     ids=[b.uid(i) for i in ins]
     require(len(set(ids))==len(ids) and len(set(ds2))==len(ds2),'Дублирующиеся маршруты.')
     require((op in ('route-add','route-update') and ds2 and ids) or (op not in ('route-add','route-update') and not ds2 and not ids),'Для добавления маршрута укажите домены и входящие подключения.')
-    return {'nodeUuid':ident,'operation':op,**target,'domains':ds2,'inbounds':ids}
+    res={'nodeUuid':ident,'operation':op,**target,'domains':ds2,'inbounds':ids}
+    if 'keepAccount' in payload or op=='uninstall':res['keepAccount']=keep_account
+    return res
 
 
 def pinned_node(panel, ident):
@@ -65,16 +76,20 @@ def pinned_node(panel, ident):
 def ssh_helper(remote, action, **payload):
     path=Path(__file__).with_name('ops_warp_remote.py')
     src=path.read_bytes()
-    require(len(src)<32768,'Некорректный модуль WARP.')
+    require(len(src)<65536,'Некорректный модуль WARP.')
     encoded=base64.b64encode(src).decode()
     data=base64.b64encode(json.dumps({'action':action,**payload},separators=(',',':')).encode()).decode()
     # Both quoted strings are base64, code is local root-owned installed module.
     # No server-provided shell commands or arbitrary paths are accepted.
     command=f"set -eu\nprintf '%s' {shlex.quote(encoded)} | base64 -d | python3 - {shlex.quote(data)}"
+    timeouts={'install':240,'uninstall':120,'cleanup_partial':120,'apply':100}
     try:
-        raw=json.loads(remote.run(command, timeout=100 if action=='apply' else 45))
+        raw=json.loads(remote.run(command, timeout=timeouts.get(action,45)))
     except (ValueError,b.BridgeError): raise b.BridgeError('SSH или проверка WARP Native не прошли. Изменения не подтверждены.') from None
-    require(isinstance(raw,dict) and 'error' not in raw,'Не удалось подтвердить состояние WARP.')
+    require(isinstance(raw,dict),'Не удалось подтвердить состояние WARP.')
+    if 'error' in raw:
+        msg=raw.get('error')
+        raise b.BridgeError(msg if isinstance(msg,str) and msg and len(msg)<=400 else 'Не удалось подтвердить состояние WARP.')
     return raw
 
 
@@ -100,8 +115,21 @@ def managed_rule(cfg):
 
 
 def has_warp_outbound(cfg):
+    if not isinstance(cfg,dict) or not isinstance(cfg.get('outbounds'),list):
+        return False
     return any(x.get('tag') in (TAG,'warp-out') or (x.get('streamSettings') or {}).get('sockopt',{}).get('interface')=='warp'
                for x in cfg['outbounds'] if isinstance(x,dict))
+
+
+def node_profile_has_warp(panel, row):
+    """Check whether the node's assigned profile has any WARP outbound (even if snippets exist)."""
+    cp=row.get('configProfile') or {}
+    pid=cp.get('activeConfigProfileUuid')
+    if not pid:
+        return False, None, '—'
+    profile=panel.profile(pid)
+    cfg=profile.get('config') if isinstance(profile,dict) else None
+    return has_warp_outbound(cfg), pid, b.label((profile or {}).get('name'))
 
 
 def new_config(profile, tags, op, domains):
@@ -152,7 +180,7 @@ def profile_info(panel,row, require_exclusive=False):
 def catalog(panel,ident,check=False):
     row,addr,rem=pinned_node(panel,ident)
     remote=ssh_helper(rem,'status')
-    fields=['installed','configurationSafe','active','autostart','guardActive','guardEnabled','guardLoaded','interface','watchdogMinutes','cronActive','reviewedFiles','watchConfigSafe','manageable']
+    fields=['installed','configurationSafe','active','autostart','guardActive','guardEnabled','guardLoaded','interface','watchdogMinutes','cronActive','reviewedFiles','watchConfigSafe','manageable','hasAccount','arch','archSupported']
     result={'status':'ok','name':b.label(row.get('name')),'address':addr,'nodeUuid':ident,
             'remote':{k:remote.get(k) for k in fields},'pendingOperations':pending(ident),'defaultDomains':DEFAULT_DOMAINS}
     try:
@@ -163,7 +191,11 @@ def catalog(panel,ident,check=False):
                        'domains':[d[7:] for d in rule['domain']] if rule else [],
                        'routedInbounds':rule['inboundTag'] if rule else []})
     except (b.BridgeError,ValueError,TypeError,KeyError):
-        result.update({'exclusive':False,'routePresent':None,'inbounds':[]})
+        try:
+            has_route,_,pname=node_profile_has_warp(panel,row)
+        except Exception:
+            has_route,pname=None,'—'
+        result.update({'profile':pname,'exclusive':False,'routePresent':has_route,'routeManaged':False,'inbounds':[]})
     if check and remote.get('active') and remote.get('guardLoaded'):
         result['probe']=ssh_helper(rem,'probe')
     return result
@@ -172,12 +204,27 @@ def catalog(panel,ident,check=False):
 def snapshot(panel,spec):
     row,addr,rem=pinned_node(panel,spec['nodeUuid'])
     remote=ssh_helper(rem,'status')
+    op=spec['operation']; target={k:spec[k] for k in BASE_KEYS}
+    if op=='install':
+        pre=ssh_helper(rem,'preflight_install',watchdogMinutes=spec['watchdogMinutes'])
+        require(pre.get('ok') is True,'; '.join(pre.get('errors') or []) or 'Проверка перед установкой WARP не прошла.')
+        _,pid,pname=node_profile_has_warp(panel,row)
+        return {'address':row['address'],'ipv4':addr,'profileUuid':pid,'profileName':pname,
+                'nodeName':b.label(row.get('name')),'assignment':row.get('configProfile'),
+                'oldConfig':None,'newConfig':None,'remote':remote,'preflight':pre},rem
+    if op=='uninstall':
+        require(remote.get('installed') is True,'WARP Native не установлен на этой ноде.')
+        has_route,pid,pname=node_profile_has_warp(panel,row)
+        require(not has_route,'Сначала удалите маршрут WARP из профиля Xray перед удалением WARP Native.')
+        return {'address':row['address'],'ipv4':addr,'profileUuid':pid,'profileName':pname,
+                'nodeName':b.label(row.get('name')),'assignment':row.get('configProfile'),
+                'oldConfig':None,'newConfig':None,'remote':remote},rem
+
     profile,cfg,a,exclusive,inbounds=profile_info(panel,row, True)
     rule=managed_rule(cfg)
-    op=spec['operation']; target={k:spec[k] for k in BASE_KEYS}
     if op in ('service','restart'):
         require(remote.get('manageable') is True and remote.get('guardLoaded') is True and remote.get('guardActive') is True and remote.get('guardEnabled') is True,
-                'Начальная установка или обновление WARP Native требуется в rr → 6. Непроверенные службы не управляются из панели.')
+                'Установите проверенную версию WARP Native из панели или rr → 6. Непроверенные службы не управляются из панели.')
         require(not (has_warp_outbound(cfg) and (not target['active'] or not target['autostart'])),
                 'Сначала отключите Xray-маршрут WARP: остановка туннеля прервёт соединения пользователей.')
         new=cfg
@@ -214,16 +261,28 @@ def pending(node_uuid):
 
 def recover(panel,path,j):
     snap=j['snapshot']; old=snap['oldConfig']; new=snap['newConfig']; ident=j['nodeUuid']
+    op=j['spec']['operation']
     try:
         row,addr,rem=pinned_node(panel,ident)
-        require(addr==snap['ipv4'] and row['address']==snap['address'] and b.assignment(row)==snap['assignment'],'Адрес или назначение ноды изменилось.')
+        require(addr==snap['ipv4'] and row['address']==snap['address'],'Адрес ноды изменился.')
+        if op=='install':
+            had_account=bool((snap.get('remote') or {}).get('hasAccount'))
+            ssh_helper(rem,'cleanup_partial',preserveAccount=had_account)
+            j['status']='rolled_back'
+            b.write_state(path,j);return True
+        if op=='uninstall':
+            remote=ssh_helper(rem,'status')
+            require(remote.get('fingerprint')==snap['remote']['fingerprint'],'Удаление WARP уже затронуло ноду; восстановите из /var/lib/remnawave-warp-backups вручную.')
+            j['status']='rolled_back'
+            b.write_state(path,j);return True
+        require(b.assignment(row)==snap['assignment'],'Назначение ноды изменилось.')
         b.profile_exclusive(panel,snap['profileUuid'],ident)
         current=panel.profile(snap['profileUuid'])['config']
         if current!=old:
             require(current==new,'Профиль изменён сторонней операцией. Автоматический откат запрещён.')
             panel.request('PATCH','config-profiles',{'uuid':snap['profileUuid'],'config':old})
             require(panel.profile(snap['profileUuid'])['config']==old,'Не удалось восстановить профиль.')
-        if j['spec']['operation'] in ('service','restart'):
+        if op in ('service','restart'):
             remote=ssh_helper(rem,'status'); prev=snap['remote']; target={k:j['spec'][k] for k in BASE_KEYS}
             require(remote.get('staticFingerprint')==prev.get('staticFingerprint') and remote.get('manageable') is True,'Файлы WARP изменились.')
             prev_target={k:prev[k] for k in BASE_KEYS}; cur={k:remote[k] for k in BASE_KEYS}
@@ -241,13 +300,24 @@ def apply(panel, spec, snap, rem):
     ident=uuid.uuid4().hex; path=STATE_DIR/('operation-'+ident+'.json')
     j={'id':ident,'nodeUuid':spec['nodeUuid'],'spec':spec,'snapshot':snap,'stage':'backup','status':'applying'}
     b.write_state(path,j)
+    extra={}
     try:
         backup=ops_backup_checker.dispatch('backup.create',{})
         require(backup.get('status')=='ok' and backup.get('pgRestoreList') is True,'Не удалось создать проверенную резервную копию.')
         j['backupId']=backup.get('backup',{}).get('id');b.write_state(path,j)
         fresh,rem=snapshot(panel,spec);require(b.digest(fresh)==b.digest(snap),'Нода или настройки изменились после бэкапа.')
         j['stage']='apply';b.write_state(path,j)
-        if spec['operation'] in ('service','restart'):
+        if spec['operation']=='install':
+            res=ssh_helper(rem,'install',expected=snap['remote']['fingerprint'],target={k:spec[k] for k in BASE_KEYS})
+            require(res.get('manageable') is True and res.get('active') is True and (res.get('probe') or {}).get('connected') is True,
+                    'Установка WARP Native не подтвердила активное соединение.')
+            extra={'probe':res.get('probe'),'pinned':res.get('pinned')}
+        elif spec['operation']=='uninstall':
+            res=ssh_helper(rem,'uninstall',expected=snap['remote']['fingerprint'],keepAccount=spec.get('keepAccount',False),backupId=ident)
+            require(res.get('installed') is False and res.get('active') is False and res.get('guardLoaded') is False,
+                    'Удаление WARP Native не подтвердило чистое состояние ноды.')
+            extra={'nodeBackupPath':res.get('backupPath'),'accountKept':bool(res.get('accountKept'))}
+        elif spec['operation'] in ('service','restart'):
             ssh_helper(rem,'apply',expected=snap['remote']['fingerprint'],target={k:spec[k] for k in BASE_KEYS},restart=spec['operation']=='restart')
         else:
             b.profile_exclusive(panel,snap['profileUuid'],spec['nodeUuid'])
@@ -263,7 +333,7 @@ def apply(panel, spec, snap, rem):
         j['status']='ok';j['stage']='complete';b.write_state(path,j)
         # Keep audit metadata, not copies of successful private profile configs.
         path.unlink()
-        return {'status':'ok','operationId':ident,'backupId':j['backupId']}
+        return {'status':'ok','operationId':ident,'backupId':j['backupId'],**extra}
     except Exception as e:
         if j['stage']=='backup':
             path.unlink(missing_ok=True);rollback='not_needed'
@@ -292,8 +362,13 @@ def dispatch(action,payload):
             for p in STATE_DIR.glob('plan-*.json'):
                 if p.stat().st_mtime<time.time()-2*TTL:p.unlink(missing_ok=True)
             b.write_state(STATE_DIR/('plan-'+ident+'.json'),{'id':ident,'created':time.time(),'digest':b.digest(snap),'spec':spec})
-            return {'status':'ok','planId':ident,'expiresIn':TTL,'node':snap['nodeName'],'profile':snap['profileName'],'operation':spec['operation'],
-                    'domains':spec['domains'],'inboundCount':len(spec['inbounds']),'target':{k:spec[k] for k in BASE_KEYS}}
+            out={'status':'ok','planId':ident,'expiresIn':TTL,'node':snap['nodeName'],'profile':snap['profileName'],'operation':spec['operation'],
+                 'domains':spec['domains'],'inboundCount':len(spec['inbounds']),'target':{k:spec[k] for k in BASE_KEYS},'keepAccount':spec.get('keepAccount',False)}
+            if spec['operation']=='install' and snap.get('preflight'):
+                pre=snap['preflight']
+                out['preflight']={'arch':pre.get('arch'),'freeMb':pre.get('freeMb'),'hasExistingAccount':pre.get('hasExistingAccount'),
+                                  'wgInstalled':pre.get('wgInstalled'),'nftInstalled':pre.get('nftInstalled'),'pinned':pre.get('pinned')}
+            return out
         if set(payload)!={'planId'} or not isinstance(payload['planId'],str) or not b.IDENT.fullmatch(payload['planId']):raise ValueError('Invalid plan')
         path=STATE_DIR/('plan-'+payload['planId']+'.json');raw=b.read_private(path);require(raw,'План отсутствует.')
         plan=json.loads(raw);path.unlink();require(plan['id']==payload['planId'] and 0<=time.time()-plan['created']<=TTL,'План устарел.')
