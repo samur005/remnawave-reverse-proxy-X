@@ -233,7 +233,7 @@ class ReverseCascadeJumpTests(unittest.TestCase):
         self.assertIn(jcomment, jline)
         self.assertEqual(self.state["entry_source"][op_id], "1.1.1.1")
         self.assertIn("ProxyCommand=", self.state["exit_unit_text"][op_id])
-        self.assertIn("-W %h:%p root@1.1.1.1", self.state["exit_unit_text"][op_id])
+        self.assertIn("-W %%h:%%p root@1.1.1.1", self.state["exit_unit_text"][op_id])
         self.assertIn("1.1.1.1 " + PUB_JUMP_A, self.state["exit_kh_text"][op_id])
         self.assertEqual(self.panel.host(res["hostUuid"])["serverDescription"], "Каскад через: Japan Jump")
 
