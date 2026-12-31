@@ -140,6 +140,7 @@ class JumpFakeRemote:
             rules.append((port, source, proto, comment))
 
     def probe(self, config, expected_ip):
+        self.state.setdefault("probe_calls", []).append(self.address)
         if self.state.get("fail_probe"):
             raise b.BridgeError("probe failed")
         return expected_ip
@@ -236,6 +237,10 @@ class ReverseCascadeJumpTests(unittest.TestCase):
         self.assertIn("-W %%h:%%p root@1.1.1.1", self.state["exit_unit_text"][op_id])
         self.assertIn("1.1.1.1 " + PUB_JUMP_A, self.state["exit_kh_text"][op_id])
         self.assertEqual(self.panel.host(res["hostUuid"])["serverDescription"], "Каскад через: Japan Jump")
+        # The subscription (client) probe must run from the jump node: the exit
+        # may not reach the entry directly. The tunnel probe still runs on entry.
+        self.assertIn("1.1.1.1", self.state.get("probe_calls", []))
+        self.assertNotIn("9.9.9.9", self.state.get("probe_calls", []))
 
         # 4. Catalog exposes jumpOptions + jump info on managedCascades
         cat = rc.dispatch("tunnels.cascade.catalog", {},

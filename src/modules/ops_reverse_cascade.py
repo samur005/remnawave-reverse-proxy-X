@@ -1552,7 +1552,13 @@ def apply(panel,spec,snap,egress,remote_entry,remote_exit,journal,backup_create=
         def client_probe():
             raw=panel.request("GET","subscriptions/by-short-uuid/"+short+"/raw?withDisabledHosts=true")
             config=b.user_probe_config(raw,host_uuid,snap["entry"]["address"],spec["clientPort"])
-            remote_exit.probe(config,egress["exit"])
+            # With a jump node the exit often cannot reach the entry directly
+            # (that is why the jump is used), so act as the client from the
+            # jump node, which reaches the entry. Same subscription config and
+            # the same expected exit IP; the check itself is unchanged.
+            probe_remote = remote_jump if (jump_meta and remote_jump is not None
+                                           and not getattr(remote_jump, "is_panel", False)) else remote_exit
+            probe_remote.probe(config,egress["exit"])
         b.wait_probe(client_probe,"Тестовая подписка не подтвердила каскад.")
 
         journal.stage("attach_squads")
