@@ -142,7 +142,9 @@ def _paths(ident):
     cascade_names(ident)
     stem = "rwx-cascade-" + ident
     return {"dir": "/var/lib/" + stem, "user": "rwxcs_" + ident[:24],
-            "server": stem + "-server.service", "client": stem + "-client.service"}
+            "server": stem + "-server.service", "client": stem + "-client.service",
+            "fwScript": "/usr/local/sbin/" + stem + "-fw.sh",
+            "fwUnit": "/etc/systemd/system/" + stem + "-fw.service", "fwUnitName": stem + "-fw.service"}
 
 
 def _pubkey(raw):
@@ -249,6 +251,78 @@ def known_hosts(public_key, spec, entry_ip):
     return f"[{entry_ip}]:{spec['sshPort']} {_pubkey(public_key)}\n"
 
 
+def _fw_paths_check(ident):
+    require(isinstance(ident, str) and ID.fullmatch(ident), "Некорректный ID каскада.")
+    return _paths(ident)
+
+
+def cascade_fw_script(ident, spec, source_ip):
+    """Idempotent POSIX sh keeping the dedicated reverse-SSH port reachable
+    only from the exit node, on entry nodes without an active UFW whose
+    iptables INPUT policy is ACCEPT. Manages only its own comment."""
+    p = _fw_paths_check(ident)
+    port = b.portnum(spec["sshPort"])
+    require(b.public_ip(source_ip), "Некорректный IP выходной ноды.")
+    comment = "rwx-bridge-" + ident + "-exit-tcp"
+    return f"""#!/bin/sh
+# Remnawave X reverse cascade {ident}: restrict TCP/{port} to the exit node.
+# Manages ONLY rules commented {comment}. Never touches other rules.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+PORT={port}
+EXIT={source_ip}
+COMMENT={comment}
+drop_own() {{
+    tool=$1
+    $tool -S INPUT >/dev/null 2>&1 || return 0
+    while :; do
+        line=$($tool -S INPUT | grep -F -- "--comment $COMMENT" | head -n 1 || true)
+        [ -n "$line" ] || break
+        # shellcheck disable=SC2086
+        $tool -D INPUT ${{line#-A INPUT }}
+    done
+}}
+case "${{1:-start}}" in
+start)
+    drop_own iptables
+    iptables -w 5 -I INPUT 1 -p tcp -s "$EXIT/32" --dport "$PORT" -m comment --comment "$COMMENT" -j ACCEPT
+    iptables -w 5 -I INPUT 2 -p tcp --dport "$PORT" -m comment --comment "$COMMENT" -j DROP
+    if command -v ip6tables >/dev/null 2>&1 && ip6tables -S INPUT >/dev/null 2>&1; then
+        drop_own ip6tables
+        ip6tables -w 5 -I INPUT 1 -p tcp --dport "$PORT" -m comment --comment "$COMMENT" -j DROP
+    fi
+    ;;
+stop)
+    drop_own iptables
+    if command -v ip6tables >/dev/null 2>&1; then drop_own ip6tables; fi
+    ;;
+*)
+    exit 2
+    ;;
+esac
+"""
+
+
+def cascade_fw_unit(ident):
+    p = _fw_paths_check(ident)
+    return f"""[Unit]
+Description=Remnawave X reverse cascade firewall ({ident})
+After=network-pre.target
+Before=network.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart={p['fwScript']} start
+ExecStop={p['fwScript']} stop
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
 def _file_write(path, data, mode="0600"):
     encoded = base64.b64encode(data.encode()).decode()
     # Noclobber and private umask; do not overwrite a manually created file.
@@ -288,6 +362,198 @@ done
 ! getent passwd {p['user']} >/dev/null
 """)
         return ips.pop()
+
+
+    # ---- firewall mode without UFW (reverse cascade only) ----
+    def _base_check(self, port, *, need_free=True):
+        """Common node checks of b.Remote.preflight without any UFW requirement."""
+        p = b.portnum(port)
+        free = f"""listeners=$(ss -H -lntu 'sport = :{p}')
+[ -z "$listeners" ]
+""" if need_free else ""
+        return self.run(f"""set -eu
+[ "$(id -u)" = 0 ]
+[ "$(docker inspect -f '{{{{.State.Running}}}} {{{{.HostConfig.NetworkMode}}}}' remnanode)" = 'true host' ]
+docker exec remnanode test -x /usr/local/bin/xray
+command -v curl >/dev/null
+command -v base64 >/dev/null
+{free}curl -4fsS --connect-timeout 5 --max-time 10 {b.PROBE_URL}
+""")
+
+    def firewall_mode(self):
+        """'ufw' when UFW is active with default deny/reject incoming (legacy
+        behaviour), 'iptables' when UFW is inactive/absent and the iptables
+        INPUT policy is ACCEPT. Anything else is refused."""
+        out = self.run("""set -u
+if command -v ufw >/dev/null 2>&1; then
+  st=$(LC_ALL=C ufw status verbose 2>/dev/null || true)
+  if printf '%s\n' "$st" | grep -q '^Status: active'; then
+    if printf '%s\n' "$st" | grep -Eq '^Default: (deny|reject) \\(incoming\\)'; then echo MODE:ufw; else echo MODE:ufw-unsupported; fi
+    exit 0
+  fi
+fi
+pol=$(iptables -w 5 -S INPUT 2>/dev/null | awk '$1=="-P" && $2=="INPUT" {print $3; exit}')
+echo "POLICY:${pol:-unknown}"
+echo MODE:iptables
+""").split()
+        mode = next((x.split(":",1)[1] for x in out if x.startswith("MODE:")), "")
+        if mode == "ufw":
+            return "ufw"
+        if mode == "iptables":
+            pol = next((x.split(":",1)[1] for x in out if x.startswith("POLICY:")), "unknown")
+            require(pol == "ACCEPT", "UFW не активен, а политика iptables INPUT не ACCEPT; нужна ручная проверка firewall.")
+            return "iptables"
+        raise b.BridgeError("UFW активен, но политика входящих не deny/reject; нужна ручная проверка firewall.")
+
+    def port_preflight(self, spec, side, ident):
+        p = _paths(ident); d = p["dir"]
+        ports = [spec["clientPort"], spec["tunnelPort"], spec["sshPort"]] if side == "entry" else [spec["bridgePort"]]
+        if side == "exit":
+            # Exit side of a reverse cascade listens only on 127.0.0.1 and opens
+            # an outgoing SSH connection: no firewall requirement at all.
+            ips = set()
+            for port in ports:
+                ip = self._base_check(port).strip()
+                require(b.public_ip(ip), "Нода не прошла проверку публичного IPv4/egress.")
+                ips.add(ip)
+        else:
+            mode = self.firewall_mode()
+            if mode == "ufw":
+                ips = {self.preflight(port) for port in ports}
+            else:
+                ips = set()
+                for port in ports:
+                    ip = self._base_check(port).strip()
+                    require(b.public_ip(ip), "Нода не прошла проверку публичного IPv4/egress.")
+                    ips.add(ip)
+                # The dedicated SSH port must not be mentioned by any foreign rule.
+                sp = b.portnum(spec["sshPort"])
+                self.run(f"""set -eu
+command -v iptables >/dev/null
+if iptables -w 5 -S INPUT | grep -Eq -- '(^| )--dport {sp}( |$)|(^| )--dports [^ ]*(^|[:,]){sp}([,:]|$)'; then
+  echo "Порт SSH каскада уже упомянут в правиле iptables; нужна ручная проверка." >&2; exit 1
+fi
+if command -v ip6tables >/dev/null 2>&1; then
+  if ip6tables -w 5 -S INPUT 2>/dev/null | grep -Eq -- '(^| )--dport {sp}( |$)'; then
+    echo "Порт SSH каскада уже упомянут в правиле ip6tables; нужна ручная проверка." >&2; exit 1
+  fi
+fi
+for f in {p['fwScript']} {p['fwUnit']}; do [ ! -e "$f" ] && [ ! -L "$f" ]; done
+""")
+        require(len(ips) == 1, "Внешний адрес изменился во время проверки.")
+        self.run(f"""set -eu
+[ "$(id -u)" = 0 ]
+[ ! -e {d} ] && [ ! -L {d} ]
+command -v systemctl >/dev/null
+command -v ssh-keygen >/dev/null
+command -v sha256sum >/dev/null
+command -v getent >/dev/null
+[ -x /usr/bin/ssh ]
+[ -x /usr/sbin/sshd ]
+[ -x /usr/sbin/nologin ]
+[ -x /usr/sbin/useradd ] && [ -x /usr/sbin/userdel ]
+for unit in {p['server']} {p['client']}; do
+ [ ! -e "/etc/systemd/system/$unit" ] && [ ! -L "/etc/systemd/system/$unit" ]
+ [ "$(systemctl show -p LoadState --value "$unit")" = not-found ]
+done
+! getent passwd {p['user']} >/dev/null
+""")
+        return ips.pop()
+
+    def firewall(self, port, source, proto, comment, delete=False):
+        m = re.fullmatch(r"rwx-bridge-([a-f0-9]{32})-(entry|exit-tcp|exit-udp)", comment or "")
+        require(m, "Некорректное правило firewall.")
+        ident, role = m.groups()
+        mode = self.firewall_mode()
+        if role != "exit-tcp":
+            # Public client port: with INPUT policy ACCEPT it is already open.
+            if mode == "ufw":
+                return super().firewall(port, source, proto, comment, delete=delete)
+            if delete and self._ufw_has_marker(comment):
+                return super().firewall(port, source, proto, comment, delete=True)
+            return None
+        if not delete:
+            if mode == "ufw":
+                return super().firewall(port, source, proto, comment, delete=False)
+            self._ipt_install(ident, port, source, comment)
+            return None
+        # Delete: remove whichever backend holds our exact marker.
+        if self._ufw_has_marker(comment):
+            super().firewall(port, source, proto, comment, delete=True)
+        self._ipt_remove(ident, comment)
+        return None
+
+    def _ufw_has_marker(self, comment):
+        out = self.run(f"""set -u
+if command -v ufw >/dev/null 2>&1; then LC_ALL=C ufw show added 2>/dev/null | grep -Fc -- {shlex.quote(comment)} || true; else echo 0; fi
+""").strip()
+        return out.isdigit() and int(out) > 0
+
+    def _ipt_install(self, ident, port, source, comment):
+        p = _paths(ident)
+        require(b.public_ip(source), "Некорректный адрес firewall.")
+        sb = base64.b64encode(cascade_fw_script(ident, {"sshPort": port}, source).encode()).decode()
+        ub = base64.b64encode(cascade_fw_unit(ident).encode()).decode()
+        self.run(f"""set -eu
+umask 022
+[ ! -e {p['fwScript']} ] && [ ! -L {p['fwScript']} ]
+[ ! -e {p['fwUnit']} ] && [ ! -L {p['fwUnit']} ]
+mkdir -p /usr/local/sbin /etc/systemd/system
+printf '%s' '{sb}' | base64 -d > {p['fwScript']}
+chmod 755 {p['fwScript']}
+printf '%s' '{ub}' | base64 -d > {p['fwUnit']}
+chmod 644 {p['fwUnit']}
+systemctl daemon-reload
+systemctl enable {p['fwUnitName']} >/dev/null 2>&1
+{p['fwScript']} start
+iptables -w 5 -S INPUT | grep -F -- '--comment {comment}' | grep -q -- '-s {source}/32 .*-j ACCEPT'
+iptables -w 5 -S INPUT | grep -F -- '--comment {comment}' | grep -q -- '-j DROP'
+systemctl is-enabled --quiet {p['fwUnitName']}
+""", timeout=40)
+
+    def _ipt_remove(self, ident, comment):
+        p = _paths(ident)
+        self.run(f"""set -eu
+if [ -e {p['fwUnit']} ] || [ -L {p['fwUnit']} ]; then
+  [ ! -L {p['fwUnit']} ]
+  systemctl disable --now {p['fwUnitName']} >/dev/null 2>&1 || true
+  rm -f -- {p['fwUnit']}
+fi
+if [ -x {p['fwScript']} ] && [ ! -L {p['fwScript']} ]; then {p['fwScript']} stop; fi
+rm -f -- {p['fwScript']}
+systemctl daemon-reload
+for tool in iptables ip6tables; do
+  command -v $tool >/dev/null 2>&1 || continue
+  $tool -w 5 -S INPUT >/dev/null 2>&1 || continue
+  while :; do
+    line=$($tool -w 5 -S INPUT | grep -F -- '--comment {comment}' | head -n 1 || true)
+    [ -n "$line" ] || break
+    $tool -w 5 -D INPUT ${{line#-A INPUT }}
+  done
+  ! $tool -w 5 -S INPUT | grep -Fq -- '--comment {comment}'
+done
+""", timeout=40)
+
+    def _verify_removed_iptables(self, ports, markers):
+        clean_ports = sorted({b.portnum(x) for x in ports})
+        port_checks = "\n".join(
+            f"""if [ -n "$(ss -H -lntu 'sport = :{x}')" ]; then open_ports="$open_ports {x}"; fi"""
+            for x in clean_ports)
+        out = self.run(f"""set -u
+open_ports=""
+for attempt in 1 2 3; do
+  open_ports=""
+{port_checks}
+  [ -z "$open_ports" ] && break
+  sleep 1
+done
+for x in $open_ports; do printf 'PORT_OPEN:%s\n' "$x"; done
+printf 'VERIFY_DONE\n'
+""", timeout=20)
+        open_ports = [int(l.split(":",1)[1]) for l in out.splitlines() if l.startswith("PORT_OPEN:") and l.split(":",1)[1].isdigit()]
+        return {"firewallMarkersGone": True, "remainingMarkers": [],
+                "portsClosed": {str(x): (x not in open_ports) for x in clean_ports},
+                "openPorts": open_ports, "allClean": len(open_ports) == 0}
 
     def validate_config(self, config):
         # Validate using the installed Xray version while leaving its live
@@ -449,7 +715,33 @@ fi
 
 
     def verify_removed(self, ports, markers, *, ident=None, side=None):
-        base = super().verify_removed(ports, markers)
+        clean_markers = []
+        for mk in sorted(set(markers)):
+            require(isinstance(mk, str) and re.fullmatch(r"rwx-bridge-[a-f0-9]{32}-(entry|exit-tcp|exit-udp)", mk), "Некорректный маркер firewall.")
+            clean_markers.append(mk)
+        try:
+            use_ufw = self.firewall_mode() == "ufw"
+        except b.BridgeError:
+            use_ufw = False
+        if use_ufw:
+            base = super().verify_removed(ports, markers)
+        else:
+            base = self._verify_removed_iptables(ports, clean_markers)
+        checks = []
+        for mk in clean_markers:
+            pp = _paths(mk.split("-")[2])
+            checks.append(f"""for tool in iptables ip6tables; do if command -v $tool >/dev/null 2>&1 && $tool -w 5 -S INPUT 2>/dev/null | grep -Fq -- {shlex.quote(mk)}; then printf 'MARKER_PRESENT:%s\n' {shlex.quote(mk)}; fi; done""")
+            checks.append(f"""for f in {pp['fwScript']} {pp['fwUnit']}; do if [ -e "$f" ] || [ -L "$f" ]; then printf 'MARKER_PRESENT:%s\n' {shlex.quote(mk)}; fi; done""")
+        if not use_ufw and clean_markers:
+            checks.append("""if command -v ufw >/dev/null 2>&1; then ufw_added=$(LC_ALL=C ufw show added 2>/dev/null || true); fi""")
+            for mk in clean_markers:
+                checks.append(f"""if command -v ufw >/dev/null 2>&1 && printf '%s\n' "${{ufw_added:-}}" | grep -Fq -- {shlex.quote(mk)}; then printf 'MARKER_PRESENT:%s\n' {shlex.quote(mk)}; fi""")
+        out = self.run("set -u\n" + "\n".join(checks) + "\nprintf 'VERIFY_DONE\\n'\n", timeout=20) if checks else ""
+        left = sorted({l.split(":",1)[1] for l in out.splitlines() if l.startswith("MARKER_PRESENT:")})
+        if left:
+            base["firewallMarkersGone"] = False
+            base["remainingMarkers"] = sorted(set(base.get("remainingMarkers", [])) | set(left))
+            base["allClean"] = False
         if not ident or side not in ("entry", "exit"):
             base["unitsGone"] = True
             return base
