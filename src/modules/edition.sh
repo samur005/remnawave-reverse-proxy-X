@@ -5,7 +5,7 @@ REMN_EDITION_FILE="${DIR_REMNAWAVE}edition"
 REMN_BACKEND_OFFICIAL="remnawave/backend:3"
 REMN_NODE_OFFICIAL="remnawave/node:latest"
 REMN_SUB_OFFICIAL="remnawave/subscription-page:latest"
-REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.41"
+REMN_BACKEND_X="ghcr.io/samur005/backend-x:3.4.11-x.42"
 REMN_NODE_X="ghcr.io/samur005/node-x:3.4.6-x.9-v62-rc1"
 REMN_SUB_X="ghcr.io/samur005/subscription-page-x:latest"
 
@@ -16,15 +16,15 @@ REMN_SUB_IMAGE="${REMN_SUB_IMAGE:-$REMN_SUB_OFFICIAL}"
 
 
 # These pins are generated only after public release archive verification.
-RWX_BACKEND_ID="sha256:254c9d61c85bd5f2e96ee95415bfc79c2d904ee3bdac0bf9261abad6fe3d4360"
-RWX_BACKEND_CONFIG="sha256:cc89fcd1b96f28cd61a7f4951b68dd50cda73c38895d6dcd93491e204b2b4945"
-RWX_BACKEND_SHA="2f6c11b3a54786fe3708ececc06485e3e836b181313d7c85f113486d73ffca83"
-RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.41/image-3.4.11-x.41-linux-amd64.tar.gz"
+RWX_BACKEND_ID="sha256:74218eefc048e91f0c75fb25ddcd588d158360afd3cb9c5be6fa50a9e3e56803"
+RWX_BACKEND_CONFIG="sha256:d4704380574b8663d4301314745eee83f23081bce25d021aac512ffbfbf075a2"
+RWX_BACKEND_SHA="af8e849298f5600b55e83ca1a4e4e6842dc1803049c92563e45d1cdfe5744f8a"
+RWX_BACKEND_ARCHIVE="https://github.com/samur005/backend-X/releases/download/3.4.11-x.42/image-3.4.11-x.42-linux-amd64.tar.gz"
 RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde9d1b"
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="81a4a75ab11cacee6d9b7368f2d339948eac76a5"
+RWX_MAINTENANCE_COMMIT="7d95b5927a6c7436843927c2f8c009ab6d7ad2be"
 
 rwx_load_verified_image() (
     set -euo pipefail
@@ -55,12 +55,12 @@ rwx_install_verified_maintenance() (
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
 8195c948396be86ab4fc4c3c996633ffea1899596693bee1b9764d60bbe7a2c4  ops-install.sh
-599b15e4cb4550bad4f05cc1a1bb57e011c19cdf2c5b53324bb209634f1ec300  ops_daemon.py
+f68c25ee474dc152b18ed5931803728b290fe5920e5d6498c56f28e0d1a8cb6f  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
-22a9064ef88286d5ba80761e7a3f4fabff3a42a1700f9099d4dda24d401a28ae  ops_bridge.py
-9a4a567ba379565eb1977677b721f77e182ed4d8caa14e94541d0d353e382ec9  ops_reverse_cascade.py
+14ae771c7d8ed55a951062cab98b1a6a92f9d170270b74188a4b14229a612de1  ops_bridge.py
+01189d8600b2bbb7b282f64c0015565260c60763562db7e5c1ddcdb82a044273  ops_reverse_cascade.py
 01e007f2d4185e058f7b02682ec796ce8b784d1a84a271b3dd7f43dbfba7e2f8  ops_ssh_enrollment.py
 3f9ec47bc5ffe2528c9c584161aa7e658fe2f772a837144a5da8818885f04e7d  ops_node_install.py
 6ce2e5aebd459f11ea65af92c2feea5bf08a4c1721991a21e51a83c8862becd9  ops_warp.py
