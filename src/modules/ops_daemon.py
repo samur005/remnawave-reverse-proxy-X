@@ -290,6 +290,13 @@ class Ops:
                 else:
                     with ops_restore_entry.non_restore_guard(self.state_dir):
                         result=DELEGATES[action](action,payload)
+                if action in ops_management_tunnel.AUTO_TRIGGER_ACTIONS:
+                    # Automatic reserve-tunnel preparation (only if mode is auto);
+                    # never changes the enrollment/install outcome itself.
+                    try:
+                        result=ops_management_tunnel.auto_after_job(action,payload,result)
+                    except Exception:
+                        pass
                 if len(json.dumps(result).encode())>MAX_RESPONSE//2:
                     raise ValueError("Result too large")
                 update={"state":"succeeded","result":result}

@@ -57,6 +57,8 @@ SUPPORTED = {
     "tunnels.management.delete.plan",
     "tunnels.management.delete.apply",
     "tunnels.management.rollback",
+    "tunnels.management.mode.get",
+    "tunnels.management.mode.set",
 }
 
 MUTATING = {
@@ -68,6 +70,7 @@ MUTATING = {
     "tunnels.management.disable.apply",
     "tunnels.management.delete.apply",
     "tunnels.management.rollback",
+    "tunnels.management.mode.set",
 }
 
 # Hard release-time safety gates. Never controlled by env or caller payload.
@@ -1640,7 +1643,7 @@ def _is_tcp_port_match(line: str, port: int) -> bool:
         return False
     if re.search(r"(?:^|\s)-p\s+udp(?:\s|$)", line):
         return False
-    return bool(re.search(r"(?:^|\s)-p\s+tcp(?:\s|$)", line) or re.search(r"(?:^|\s)-m\s+tcp(?:\s|$)", line))
+    return bool(re.search(r"(?:^|\s)-p\s+(?:tcp|6)(?:\s|$)", line) or re.search(r"(?:^|\s)-m\s+tcp(?:\s|$)", line))
 
 
 def detect_foreign_port_rules(
@@ -1713,14 +1716,25 @@ def build_persistent_fw_script(panel_ip: str, port: int, mode: str) -> str:
         "\n"
         "drop_product_rules() {\n"
         "    tool=$1\n"
-        "    nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
-        "        $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
-        "            if ($3 != \"tcp\") next\n"
-        "            has_port = 0\n"
-        "            for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
-        "            if (!has_port) next\n"
-        "            if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
-        "        }')\n"
+        "    if out=$($tool -S INPUT 2>/dev/null); then\n"
+        "        nums=$(printf '%s\\n' \"$out\" | awk -v p=\"$PORT\" '\n"
+        "            /^-A INPUT / {\n"
+        "                idx++\n"
+        "                if ($0 !~ /(^| )-p (tcp|6)( |$)/) next\n"
+        "                if ($0 !~ (\"(^| )--dport \" p \"( |$)\")) next\n"
+        "                if ($0 !~ /(^| )-j (DROP|ACCEPT|REJECT)( |$)/) next\n"
+        "                if ($0 ~ /(^| )--comment \"?(rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?)\"?( |$)/) print idx\n"
+        "            }')\n"
+        "    else\n"
+        "        nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
+        "            $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
+        "                if ($3 != \"tcp\" && $3 != \"6\") next\n"
+        "                has_port = 0\n"
+        "                for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
+        "                if (!has_port) next\n"
+        "                if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
+        "            }')\n"
+        "    fi\n"
         "    for n in $(printf '%s\\n' \"$nums\" | sort -rn); do\n"
         "        [ -n \"$n\" ] && $tool -D INPUT \"$n\"\n"
         "    done\n"
@@ -2109,15 +2123,17 @@ def _install_persistent_fw_remote(remote, script_text: str, unit_text: str):
         'chmod 644 "$tmp_u"\n'
         f'mv -f -- "$tmp_u" {MGMT_FW_UNIT}\n'
         "trap - EXIT HUP INT TERM\n"
-        f"{MGMT_FW_SCRIPT} start\n"
         "if command -v systemctl >/dev/null 2>&1; then\n"
         "  if [ -d /run/systemd/system ]; then\n"
         "    systemctl daemon-reload\n"
         f"    systemctl enable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1\n"
         f"    systemctl restart {MGMT_FW_UNIT_NAME}\n"
         "  else\n"
+        f"    {MGMT_FW_SCRIPT} start\n"
         f"    systemctl enable {MGMT_FW_UNIT_NAME} >/dev/null 2>&1 || true\n"
         "  fi\n"
+        "else\n"
+        f"  {MGMT_FW_SCRIPT} start\n"
         "fi\n"
     )
     remote.run(script, timeout=30)
@@ -2147,14 +2163,25 @@ def _remove_persistent_fw_remote(remote, port: int):
         "fi\n"
         "drop_product_rules() {\n"
         "  tool=$1\n"
-        "  nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
-        "    $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
-        "      if ($3 != \"tcp\") next\n"
-        "      has_port = 0\n"
-        "      for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
-        "      if (!has_port) next\n"
-        "      if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
-        "    }')\n"
+        "  if out=$($tool -S INPUT 2>/dev/null); then\n"
+        "    nums=$(printf '%s\\n' \"$out\" | awk -v p=\"$PORT\" '\n"
+        "      /^-A INPUT / {\n"
+        "        idx++\n"
+        "        if ($0 !~ /(^| )-p (tcp|6)( |$)/) next\n"
+        "        if ($0 !~ (\"(^| )--dport \" p \"( |$)\")) next\n"
+        "        if ($0 !~ /(^| )-j (DROP|ACCEPT|REJECT)( |$)/) next\n"
+        "        if ($0 ~ /(^| )--comment \"?(rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?)\"?( |$)/) print idx\n"
+        "      }')\n"
+        "  else\n"
+        "    nums=$($tool -L INPUT -n --line-numbers 2>/dev/null | awk -v p=\"$PORT\" '\n"
+        "      $2 == \"DROP\" || $2 == \"ACCEPT\" || $2 == \"REJECT\" {\n"
+        "        if ($3 != \"tcp\" && $3 != \"6\") next\n"
+        "        has_port = 0\n"
+        "        for (i = 4; i <= NF; i++) if ($i == \"dpt:\" p) { has_port = 1; break }\n"
+        "        if (!has_port) next\n"
+        "        if ($0 ~ /\\/\\* (rwx-mgmt-(lo|panel|drop)|rn-api(-lo|-panel)?) \\*\\//) print $1\n"
+        "      }')\n"
+        "  fi\n"
         "  for n in $(printf '%s\\n' \"$nums\" | sort -rn); do\n"
         "    [ -n \"$n\" ] && $tool -D INPUT \"$n\"\n"
         "  done\n"
@@ -2862,6 +2889,11 @@ def dispatch(
     if not isinstance(payload, dict):
         raise ValueError("Invalid payload")
 
+    if action == "tunnels.management.mode.get":
+        return reserve_mode_get(payload, directory=directory)
+    if action == "tunnels.management.mode.set":
+        return reserve_mode_set(payload, directory=directory)
+
     panel = panel_factory()
     if action == "tunnels.management.catalog":
         _exact_keys(payload, set())
@@ -3014,6 +3046,248 @@ def dispatch(
             remote_factory=remote_factory,
         )
     raise ValueError(f"Unsupported action: {action}")
+
+
+# ---------------------------------------------------------------------------
+# Automatic / manual mode for reserve SSH tunnel preparation
+# ---------------------------------------------------------------------------
+# "auto" only prepares the reserve path (key permitopen + persistent 2222 rules)
+# after a successful SSH enrollment or node install. It never switches traffic
+# and never enables automatic failover (AUTO_FAILOVER_ENABLED stays False).
+
+RESERVE_MODE_FILE = "reserve-mode.json"
+RESERVE_MODES = ("auto", "manual")
+RESERVE_NODE_MODES = ("auto", "manual", "inherit")
+DEFAULT_RESERVE_MODE = "manual"
+AUTO_TRIGGER_ACTIONS = {
+    "ssh.enrollment.apply": "ssh_enrollment",
+    "nodeinstall.apply": "node_install",
+}
+AUTO_STATUS_LABELS_RU = {
+    "enabled": "включён автоматически",
+    "already_enabled": "уже был включён",
+    "intervention_required": "требуется вмешательство",
+    "failed": "ошибка автовключения",
+}
+_AUTO_LOCK = threading.Lock()
+_UUID_RE = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\Z")
+
+
+def _mode_file(directory: Path) -> Path:
+    return Path(directory) / RESERVE_MODE_FILE
+
+
+def _norm_uuid(value) -> str:
+    if not isinstance(value, str) or not _UUID_RE.fullmatch(value):
+        raise ValueError("Invalid node UUID")
+    return value.lower()
+
+
+def _load_mode_state(directory: Path) -> dict:
+    state = {"global": DEFAULT_RESERVE_MODE, "nodes": {}, "lastAuto": {}}
+    try:
+        raw = _read_json(_mode_file(directory))
+    except (OSError, ValueError, ManagementTunnelError):
+        # Unreadable or unsafe state falls back to the safe default (manual).
+        return state
+    if not isinstance(raw, dict):
+        return state
+    if raw.get("global") in RESERVE_MODES:
+        state["global"] = raw["global"]
+    nodes = raw.get("nodes")
+    if isinstance(nodes, dict):
+        for k, v in nodes.items():
+            if isinstance(k, str) and _UUID_RE.fullmatch(k) and v in RESERVE_MODES:
+                state["nodes"][k.lower()] = v
+    last = raw.get("lastAuto")
+    if isinstance(last, dict):
+        for k, v in last.items():
+            if isinstance(k, str) and _UUID_RE.fullmatch(k) and isinstance(v, dict):
+                state["lastAuto"][k.lower()] = v
+    return state
+
+
+def effective_reserve_mode(state: dict, node_uuid: str | None) -> tuple[str, str]:
+    if node_uuid and node_uuid in state["nodes"]:
+        return state["nodes"][node_uuid], "node"
+    return state["global"], "global"
+
+
+def _mode_view(state: dict, node_uuid: str | None = None) -> dict:
+    out = {
+        "status": "ok",
+        "globalMode": state["global"],
+        "defaultMode": DEFAULT_RESERVE_MODE,
+        "nodeOverrides": dict(sorted(state["nodes"].items())),
+        "lastAuto": dict(sorted(state["lastAuto"].items())),
+        "autoFailoverEnabled": AUTO_FAILOVER_ENABLED,
+    }
+    if node_uuid:
+        mode, source = effective_reserve_mode(state, node_uuid)
+        out.update(nodeUuid=node_uuid, effectiveMode=mode, effectiveSource=source,
+                   nodeOverride=state["nodes"].get(node_uuid, "inherit"),
+                   lastAutoAttempt=state["lastAuto"].get(node_uuid))
+    return out
+
+
+def reserve_mode_get(payload: dict, *, directory: Path | None = None) -> dict:
+    directory = STATE_DIR if directory is None else Path(directory)
+    if not isinstance(payload, dict) or set(payload) - {"nodeUuid"}:
+        raise ValueError("Invalid management tunnel payload")
+    node_uuid = _norm_uuid(payload["nodeUuid"]) if "nodeUuid" in payload else None
+    return _mode_view(_load_mode_state(directory), node_uuid)
+
+
+def reserve_mode_set(payload: dict, *, directory: Path | None = None) -> dict:
+    directory = STATE_DIR if directory is None else Path(directory)
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid management tunnel payload")
+    keys = set(payload)
+    if keys == {"mode"}:
+        if payload["mode"] not in RESERVE_MODES:
+            raise ValueError("Invalid reserve mode")
+        with _AUTO_LOCK:
+            state = _load_mode_state(directory)
+            state["global"] = payload["mode"]
+            _write_json(_mode_file(directory), state)
+        return _mode_view(state)
+    if keys == {"nodeUuid", "mode"}:
+        node_uuid = _norm_uuid(payload["nodeUuid"])
+        if payload["mode"] not in RESERVE_NODE_MODES:
+            raise ValueError("Invalid reserve mode")
+        with _AUTO_LOCK:
+            state = _load_mode_state(directory)
+            if payload["mode"] == "inherit":
+                state["nodes"].pop(node_uuid, None)
+            else:
+                state["nodes"][node_uuid] = payload["mode"]
+            _write_json(_mode_file(directory), state)
+        return _mode_view(state, node_uuid)
+    raise ValueError("Invalid management tunnel payload")
+
+
+def _record_auto_attempt(directory: Path, node_uuid: str, record: dict):
+    with _AUTO_LOCK:
+        state = _load_mode_state(directory)
+        state["lastAuto"][node_uuid] = record
+        _write_json(_mode_file(directory), state)
+
+
+def _safe_reason(exc) -> str:
+    text = str(exc) if isinstance(exc, ManagementTunnelError) else "Операция на ноде не выполнена."
+    return text[:400]
+
+
+def _reserve_ready(check: dict) -> bool:
+    """Same readiness criteria as the post-enable verification of manual enable."""
+    c = check.get("checks") if isinstance(check, dict) else None
+    if not isinstance(c, dict):
+        return False
+    return all(c.get(k) is True for k in ("sshReachable", "keyOptionsOk", "firewallRulesOk", "persistentUnitInstalled", "tunnelForwardOk"))
+
+
+def auto_enable_after_trigger(
+    node_uuid: str,
+    trigger: str,
+    *,
+    directory: Path | None = None,
+    panel_factory=None,
+    remote_factory=None,
+    panel_ip_fn=None,
+    enrolled_fn=None,
+) -> dict | None:
+    """Run enable+check for a node when its effective reserve mode is auto.
+
+    Returns None in manual mode (caller result stays unchanged). Never raises:
+    any failure is recorded as the node's last auto attempt.
+    """
+    directory = STATE_DIR if directory is None else Path(directory)
+    panel_factory = panel_factory or PanelAdapter
+    remote_factory = remote_factory or ManagementRemote
+    panel_ip_fn = panel_ip_fn or _detect_panel_public_ip
+    try:
+        nuuid = _norm_uuid(node_uuid)
+    except ValueError:
+        return None
+    state = _load_mode_state(directory)
+    mode, source = effective_reserve_mode(state, nuuid)
+    if mode != "auto":
+        return None
+    record = {
+        "at": _iso(),
+        "trigger": trigger,
+        "mode": mode,
+        "modeSource": source,
+        "status": "failed",
+        "statusLabel": AUTO_STATUS_LABELS_RU["failed"],
+        "reasons": [],
+        "operationId": None,
+        "rollbackAvailable": False,
+        "checkAllPassed": None,
+    }
+    kw = dict(directory=directory, remote_factory=remote_factory, panel_ip_fn=panel_ip_fn, enrolled_fn=enrolled_fn)
+    try:
+        panel = panel_factory()
+        pre = lifecycle_check(panel, nuuid, **kw)
+        if _reserve_ready(pre):
+            record.update(status="already_enabled", checkAllPassed=True)
+        else:
+            plan = lifecycle_enable_plan(panel, nuuid, **kw)
+            if plan.get("safeToApply") is not True:
+                reasons = [r for r in (plan.get("reasons") or []) if isinstance(r, str)]
+                record.update(status="intervention_required",
+                              reasons=reasons or ["Предварительная проверка включения не пройдена."])
+            else:
+                try:
+                    applied = lifecycle_enable_apply(panel, plan["planId"], **kw)
+                except ManagementTunnelError as exc:
+                    msg = _safe_reason(exc)
+                    # Foreign rules / missing key are preconditions -> operator action needed.
+                    precondition = ("посторонние" in msg) or ("ключ" in msg) or ("не подключена по SSH" in msg)
+                    record.update(status="intervention_required" if precondition else "failed", reasons=[msg])
+                else:
+                    record["operationId"] = applied.get("operationId")
+                    record["rollbackAvailable"] = bool(applied.get("operationId"))
+                    post = lifecycle_check(panel, nuuid, **kw)
+                    passed = _reserve_ready(post)
+                    record["checkAllPassed"] = passed
+                    if passed:
+                        record["status"] = "enabled"
+                    else:
+                        record.update(status="intervention_required",
+                                      reasons=[r for r in (post.get("reasons") or []) if isinstance(r, str)]
+                                      or ["Проверка после автовключения не пройдена."])
+    except Exception as exc:
+        msg = _safe_reason(exc)
+        precondition = isinstance(exc, ManagementTunnelError) and ("SSH" in msg or "ключ" in msg or "посторонние" in msg)
+        record.update(status="intervention_required" if precondition else "failed", reasons=[msg])
+    record["statusLabel"] = AUTO_STATUS_LABELS_RU.get(record["status"], record["status"])
+    try:
+        _record_auto_attempt(directory, nuuid, record)
+    except Exception:
+        pass
+    return dict(record)
+
+
+def auto_after_job(action: str, payload: dict, result):
+    """Daemon hook: after ssh.enrollment.apply / nodeinstall.apply success."""
+    trigger = AUTO_TRIGGER_ACTIONS.get(action)
+    if trigger is None or not isinstance(result, dict) or result.get("status") != "ok":
+        return result
+    if action == "ssh.enrollment.apply" and not (result.get("enrolled") is True and result.get("verified") is True):
+        return result
+    node_uuid = result.get("nodeUuid") or (payload.get("nodeUuid") if isinstance(payload, dict) else None)
+    if not isinstance(node_uuid, str):
+        return result
+    try:
+        auto = auto_enable_after_trigger(node_uuid, trigger)
+    except Exception:
+        auto = None
+    if auto is None:
+        return result
+    out = dict(result)
+    out["reserveAuto"] = auto
+    return out
 
 
 def dispatch_registered(action: str, payload: dict) -> dict:
