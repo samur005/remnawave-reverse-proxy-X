@@ -5,7 +5,8 @@ independently verify its Ed25519 host fingerprint BEFORE entering credentials.
 The bootstrap password or unencrypted private key is transient memory only:
 never written, placed in argv, returned in API results, or logged.
 A dedicated root-only key is restricted to the panel's observed egress IP
-and installed idempotently; existing rr targets and host keys aren't replaced.
+and may only forward TCP to the node's own API port on loopback (reserve
+SSH management tunnel); it is installed idempotently; existing rr targets and host keys aren't replaced.
 """
 from __future__ import annotations
 
@@ -245,9 +246,24 @@ def run_script(ip,port,known,options,script,env=None):
                    timeout=25,extra_env=env)
 
 
-def install_script(pub, marker):
+DEFAULT_NODE_API_PORT = 2222
+
+
+def node_api_port(node):
+    """The node's API port (as used by the management tunnel); default 2222."""
+    value = node.get("port") if isinstance(node, dict) else None
+    if value is None:
+        return DEFAULT_NODE_API_PORT
+    try:
+        return bridge.portnum(value)
+    except ValueError:
+        raise EnrollmentError("Некорректный порт API ноды; подключение не выполнено.") from None
+
+
+def install_script(pub, marker, api_port=DEFAULT_NODE_API_PORT):
     # pub and marker are generated/validated locally and not request fields.
     require(re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+ "+re.escape(marker),pub),"Некорректный служебный ключ.")
+    require(type(api_port) is int and 1 <= api_port <= 65535,"Некорректный порт API ноды.")
     return '''set -eu
 [ "$(id -u)" = 0 ]
 umask 077
@@ -269,11 +285,19 @@ file=$dir/authorized_keys
 [ ! -L "$dir/.rwx-bridge-enrollment.lock" ]
 exec 9>"$dir/.rwx-bridge-enrollment.lock"
 flock -x 9
-line='restrict,from="'$src'" '''+pub+''''
+line='restrict,port-forwarding,permitopen="127.0.0.1:'''+str(api_port)+'''",from="'$src'" '''+pub+''''
 if ! grep -Fxq -- "$line" "$file"; then
     backup="$file.rwx-backup.'''+marker+'''"
     [ ! -e "$backup" ] && [ ! -L "$backup" ]
     cp -p -- "$file" "$backup"
+# Drop an older line of this same dedicated key (e.g. without permitopen)
+# so it cannot shadow the new options; other keys are kept unchanged.
+tmp=$(mktemp "$dir/.rwx-key-install.XXXXXX")
+trap 'rm -f -- "$tmp"' EXIT HUP INT TERM
+awk -v key='''+"'"+pub+"'"+''' 'substr($0,length($0)-length(key),1)==" " && substr($0,length($0)-length(key)+1)==key { next } { print }' "$file" > "$tmp"
+chmod --reference="$file" "$tmp"
+mv -f -- "$tmp" "$file"
+trap - EXIT HUP INT TERM
     if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then printf '\\n' >> "$file"; fi
     printf '%s\\n' "$line" >> "$file"
 fi
@@ -342,6 +366,7 @@ def persist_target(node,ip,port,key):
 
 def apply(node,ip,args):
     port=args["port"]
+    api_port=node_api_port(node)
     require(ip==args["resolvedIpv4"],"IP ноды изменился. Повторите проверку отпечатка; подключение не выполнено.")
     result=existing_status(node,ip)
     if result.get("enrolled") or result["status"]!="ok": return result
@@ -386,7 +411,7 @@ def apply(node,ip,args):
                         _,current=resolved_node(args["nodeUuid"])
                         require(current==ip,"IP ноды изменился; повторите проверку.")
                         attempted=True
-                        rc,out=run_script(ip,port,temp_known,auth,install_script(pub,marker),env)
+                        rc,out=run_script(ip,port,temp_known,auth,install_script(pub,marker,api_port),env)
                         require(rc==0 and out.strip()==b"RWX_KEY_INSTALLED","Не удалось установить ключ: проверьте доступ root и пароль/ключ SSH.")
                         rc,out=run_script(ip,port,temp_known,key_options(key),"set -eu\n[ \"$(id -u)\" = 0 ]\nprintf 'ok\\n'\n")
                         require(rc==0 and out.strip()==b"ok","Служебный ключ не прошёл проверку root.")

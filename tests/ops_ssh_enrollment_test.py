@@ -92,7 +92,7 @@ class EnrollmentTest(unittest.TestCase):
         self.assertNotIn(self.args["credential"],str(result))
         self.assertEqual(len(scripts),2)
         self.assertEqual(scripts[0][0],IP)
-        self.assertIn("restrict,from=",scripts[0][4])
+        self.assertIn('restrict,port-forwarding,permitopen="127.0.0.1:2222",from=',scripts[0][4])
         self.assertIn("RWX_BOOTSTRAP_PASSWORD",scripts[0][5])
         self.assertIsNone(scripts[1][5])
         self.assertNotIn(self.args["credential"]," ".join(scripts[0][3]))
@@ -151,7 +151,7 @@ class EnrollmentTest(unittest.TestCase):
             return out.stdout.strip()
         self.assertEqual(run(ssh.install_script(pub,marker)),"RWX_KEY_INSTALLED")
         first=auth.read_text()
-        self.assertIn('restrict,from="9.9.9.9" '+pub,first)
+        self.assertIn('restrict,port-forwarding,permitopen="127.0.0.1:2222",from="9.9.9.9" '+pub,first)
         self.assertEqual(run(ssh.install_script(pub,marker)),"RWX_KEY_INSTALLED")
         self.assertEqual(first,auth.read_text())
         self.assertEqual((remote/("authorized_keys.rwx-backup."+marker)).read_text(),"ssh-rsa existing-other-key admin\n")
@@ -160,6 +160,66 @@ class EnrollmentTest(unittest.TestCase):
         self.assertIn("existing-other-key",auth.read_text())
         self.assertIn("unrelated-new-key",auth.read_text())
         self.assertNotIn(marker,auth.read_text())
+    def _local_runner(self, remote):
+        def run(script, connection="9.9.9.9 33333 8.8.8.8 22"):
+            script=script.replace("/root/.ssh",str(remote)).replace('[ "$(id -u)" = 0 ]','[ "$(id -u)" = "'+str(os.getuid())+'" ]').replace('[ "$(stat -c %u "$dir")" = 0 ]','[ "$(stat -c %u "$dir")" = "'+str(os.getuid())+'" ]').replace('[ "$(stat -c %u "$file")" = 0 ]','[ "$(stat -c %u "$file")" = "'+str(os.getuid())+'" ]')
+            out=subprocess.run(["dash","-s"] if os.path.exists("/bin/dash") else ["sh","-s"],input=script,text=True,capture_output=True,env={**os.environ,"SSH_CONNECTION":connection})
+            self.assertEqual(out.returncode,0,out.stderr)
+            return out.stdout.strip()
+        return run
+    def test_permitopen_uses_node_api_port_and_replaces_old_restricted_line(self):
+        marker="remnawave-bridge-"+"c"*24
+        pub="ssh-ed25519 "+self.blob+" "+marker
+        remote=self.root/"remote-ssh2"; remote.mkdir(mode=0o700)
+        auth=remote/"authorized_keys"
+        # Previously enrolled line without forwarding, plus unrelated keys.
+        auth.write_text('ssh-rsa existing-other-key admin\nrestrict,from="9.9.9.9" '+pub+'\nfrom="1.1.1.1",restrict ssh-ed25519 other-key someone\n')
+        os.chmod(auth,0o600)
+        run=self._local_runner(remote)
+        self.assertEqual(run(ssh.install_script(pub,marker,3333)),"RWX_KEY_INSTALLED")
+        lines=auth.read_text().splitlines()
+        own=[l for l in lines if l.endswith(" "+pub)]
+        self.assertEqual(own,['restrict,port-forwarding,permitopen="127.0.0.1:3333",from="9.9.9.9" '+pub])
+        self.assertIn("ssh-rsa existing-other-key admin",lines)
+        self.assertIn('from="1.1.1.1",restrict ssh-ed25519 other-key someone',lines)
+        self.assertEqual(auth.stat().st_mode&0o777,0o600)
+        first=auth.read_text()
+        self.assertEqual(run(ssh.install_script(pub,marker,3333)),"RWX_KEY_INSTALLED")
+        self.assertEqual(first,auth.read_text())
+        self.assertFalse(list(remote.glob(".rwx-key-install.*")))
+        options=own[0].split(" ")[0].split(",")
+        self.assertEqual(options[0],"restrict")
+        self.assertNotIn("command=",own[0])
+        for forbidden in ("pty","agent-forwarding","X11-forwarding","user-rc"):
+            self.assertNotIn(forbidden,options)
+    def test_permitopen_port_is_validated_integer(self):
+        marker="remnawave-bridge-"+"d"*24
+        pub="ssh-ed25519 "+self.blob+" "+marker
+        for bad in (True,"2222","2222\"; touch /tmp/x; \"",0,65536,-1,2222.0,None):
+            with self.subTest(bad=bad),self.assertRaises(ssh.EnrollmentError):
+                ssh.install_script(pub,marker,bad)
+        self.assertEqual(ssh.node_api_port({}),2222)
+        self.assertEqual(ssh.node_api_port({"port":None}),2222)
+        self.assertEqual(ssh.node_api_port({"port":2053}),2053)
+        for bad in (True,"2222",0,70000,1.5):
+            with self.subTest(bad=bad),self.assertRaises(ssh.EnrollmentError):
+                ssh.node_api_port({"port":bad})
+    def test_enrollment_passes_registered_node_api_port(self):
+        scripts=[]
+        def fake_run(ip,port,known,options,script,env=None):
+            scripts.append(script)
+            return (0,b"RWX_KEY_INSTALLED\n") if "RWX_KEY_INSTALLED" in script else (0,b"ok\n")
+        node={**NODE,"port":2443}
+        with patch.object(ssh,"scan_host",return_value=(self.blob,self.fp)),patch.object(ssh,"resolved_node",return_value=(node,IP)),patch.object(ssh,"run_script",side_effect=fake_run):
+            self.assertTrue(ssh.apply(node,IP,self.args)["verified"])
+        self.assertIn('permitopen="127.0.0.1:2443"',scripts[0])
+        self.assertIn('restrict,port-forwarding,permitopen="127.0.0.1:2443",from=',scripts[0])
+    def test_invalid_node_api_port_never_uses_credential(self):
+        node={**NODE,"port":"2222;id"}
+        with patch.object(ssh,"scan_host") as scan,patch.object(ssh,"run_script") as script:
+            with self.assertRaises(ssh.EnrollmentError): ssh.apply(node,IP,self.args)
+            scan.assert_not_called(); script.assert_not_called()
+
     def test_queue_requires_admin_confirmation_and_never_returns_secret(self):
         ops=daemon.Ops(self.root/"state")
         self.assertFalse(ops.submit("ssh.enrollment.apply",self.args)["ok"])
