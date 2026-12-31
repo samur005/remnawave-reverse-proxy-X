@@ -3,6 +3,7 @@ import shutil
 import hashlib
 import http.server
 import json
+import os
 import pathlib
 import socket
 import ssl
@@ -725,6 +726,145 @@ class LifecycleAutomationTests(unittest.TestCase):
             sc = m.build_persistent_fw_script(PANEL_IP, 2222, mode)
             res = subprocess.run(["sh", "-n"], input=sc, text=True, capture_output=True)
             self.assertEqual(res.returncode, 0, res.stderr)
+
+    def _run_fw_script_with_fake_iptables(self, script_text, action, initial_v4, initial_v6, *, fail_list_s=False):
+        """Execute generated POSIX sh firewall script against stateful fake iptables/ip6tables."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            v4_file = td_path / "v4.rules"
+            v6_file = td_path / "v6.rules"
+            v4_file.write_text("\n".join(initial_v4) + ("\n" if initial_v4 else ""))
+            v6_file.write_text("\n".join(initial_v6) + ("\n" if initial_v6 else ""))
+            shim_py = td_path / "fake_ipt.py"
+            shim_py.write_text(
+                "import os, re, sys\n"
+                "from pathlib import Path\n"
+                "rf = Path(sys.argv[1])\n"
+                "args = sys.argv[2:]\n"
+                "if len(args) >= 2 and args[0] == '-w': args = args[2:]\n"
+                "rules = [l for l in rf.read_text().splitlines() if l.strip()]\n"
+                "if args[:2] == ['-S', 'INPUT']:\n"
+                "    if os.environ.get('FAIL_S') == '1': sys.exit(1)\n"
+                "    print('-P INPUT ACCEPT')\n"
+                "    for r in rules: print(r)\n"
+                "    sys.exit(0)\n"
+                "if args[:2] == ['-L', 'INPUT']:\n"
+                "    print('Chain INPUT (policy ACCEPT)')\n"
+                "    print('num  target     prot opt source               destination')\n"
+                "    for i, r in enumerate(rules, 1):\n"
+                "        tgt = re.search(r'-j (\\S+)', r).group(1)\n"
+                "        prot = '6' if re.search(r'-p (?:tcp|6)', r) else ('17' if '-p udp' in r else '0')\n"
+                "        dpt = re.search(r'--dport (\\d+)', r)\n"
+                '        cmt = re.search(r\x27--comment "?([^"\\s]+)"?\x27, r)\n'
+                "        extra = ''\n"
+                "        if dpt: extra += f' tcp dpt:{dpt.group(1)}'\n"
+                "        if cmt: extra += f' /* {cmt.group(1)} */'\n"
+                "        print(f'{i:<4} {tgt:<10} {prot:<4} --  0.0.0.0/0            0.0.0.0/0           {extra}')\n"
+                "    sys.exit(0)\n"
+                "if args[:2] == ['-D', 'INPUT']:\n"
+                "    idx = int(args[2]) - 1\n"
+                "    del rules[idx]\n"
+                "    rf.write_text('\\n'.join(rules) + ('\\n' if rules else ''))\n"
+                "    sys.exit(0)\n"
+                "if args[:2] == ['-A', 'INPUT']:\n"
+                "    rules.append(' '.join(args))\n"
+                "    rf.write_text('\\n'.join(rules) + '\\n')\n"
+                "    sys.exit(0)\n"
+                "sys.exit(2)\n"
+            )
+            for name, rf in (("iptables", v4_file), ("ip6tables", v6_file)):
+                w = td_path / name
+                w.write_text(f"#!/bin/sh\nexec {sys.executable} {shim_py} {rf} \"$@\"\n")
+                w.chmod(0o755)
+            sc_path = td_path / "fw.sh"
+            # Override PATH inside script so our fake iptables/ip6tables win over /usr/sbin
+            patched_script = script_text.replace(
+                "PATH=/usr/sbin:/usr/bin:/sbin:/bin",
+                f"PATH={td_path}:/usr/sbin:/usr/bin:/sbin:/bin",
+            )
+            sc_path.write_text(patched_script)
+            sc_path.chmod(0o755)
+            env = dict(os.environ)
+            if fail_list_s:
+                env["FAIL_S"] = "1"
+            res = subprocess.run(["sh", str(sc_path), action], env=env, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
+            return (
+                [l for l in v4_file.read_text().splitlines() if l.strip()],
+                [l for l in v6_file.read_text().splitlines() if l.strip()],
+            )
+
+    def test_fw_script_removes_legacy_rn_api_and_numeric_proto_6_rules(self):
+        """Regression for EE bug: iptables -L -n prints proto '6', leaving old rn-api DROP above new rules."""
+        sc = m.build_persistent_fw_script(PANEL_IP, 2222, "reserve")
+        initial_v4 = [
+            '-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT',
+            '-A INPUT -p udp -m udp --dport 2222 -j ACCEPT',
+            f'-A INPUT -s {PANEL_IP}/32 -p tcp -m tcp --dport 2222 -m comment --comment "Japan-Remnawave" -j ACCEPT',
+            '-A INPUT -i lo -p 6 -m tcp --dport 2222 -m comment --comment "rn-api-lo" -j ACCEPT',
+            '-A INPUT ! -s 1.2.3.4/32 -p 6 -m tcp --dport 2222 -m comment --comment "rn-api" -j DROP',
+            '-A INPUT -p tcp -m tcp --dport 443 -m comment --comment "xray" -j ACCEPT',
+        ]
+        initial_v6 = [
+            '-A INPUT -p 6 -m tcp --dport 2222 -m comment --comment "rn-api" -j DROP',
+        ]
+        for fail_s in (False, True):
+            v4, v6 = self._run_fw_script_with_fake_iptables(sc, "start", initial_v4, initial_v6, fail_list_s=fail_s)
+            # Legacy rn-api rules must be completely gone (never left above new rules)
+            self.assertFalse(any("rn-api" in r for r in v4), f"fail_s={fail_s}: {v4}")
+            self.assertFalse(any("rn-api" in r for r in v6), f"fail_s={fail_s}: {v6}")
+            # Unrelated rules preserved
+            self.assertTrue(any("--dport 22 " in r for r in v4))
+            self.assertTrue(any("-p udp" in r and "--dport 2222" in r for r in v4))
+            self.assertTrue(any("Japan-Remnawave" in r for r in v4))
+            self.assertTrue(any("--dport 443" in r for r in v4))
+            # Exactly one of each product rule in order: lo -> panel -> drop
+            prod = [r for r in v4 if "rwx-mgmt-" in r]
+            self.assertEqual(len(prod), 3, f"fail_s={fail_s}: {prod}")
+            self.assertIn("rwx-mgmt-lo", prod[0])
+            self.assertIn("rwx-mgmt-panel", prod[1])
+            self.assertIn("rwx-mgmt-drop", prod[2])
+            self.assertEqual(len([r for r in v6 if "rwx-mgmt-drop" in r]), 1)
+
+    def test_fw_script_idempotent_no_duplicate_rules(self):
+        """Regression for RU/US bug: repeated start must not duplicate rwx-mgmt-* rules."""
+        sc = m.build_persistent_fw_script(PANEL_IP, 2222, "reserve")
+        for fail_s in (False, True):
+            v4 = ['-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT']
+            v6 = []
+            for _ in range(3):
+                v4, v6 = self._run_fw_script_with_fake_iptables(sc, "start", v4, v6, fail_list_s=fail_s)
+            self.assertEqual(sum(1 for r in v4 if "rwx-mgmt-lo" in r), 1, f"fail_s={fail_s}: {v4}")
+            self.assertEqual(sum(1 for r in v4 if "rwx-mgmt-panel" in r), 1, f"fail_s={fail_s}: {v4}")
+            self.assertEqual(sum(1 for r in v4 if "rwx-mgmt-drop" in r), 1, f"fail_s={fail_s}: {v4}")
+            self.assertEqual(sum(1 for r in v6 if "rwx-mgmt-drop" in r), 1, f"fail_s={fail_s}: {v6}")
+            # Stop removes all product rules and keeps SSH 22
+            v4_stop, v6_stop = self._run_fw_script_with_fake_iptables(sc, "stop", v4, v6, fail_list_s=fail_s)
+            self.assertFalse(any("rwx-mgmt-" in r for r in v4_stop))
+            self.assertEqual(v6_stop, [])
+            self.assertEqual(v4_stop, ['-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT'])
+
+    def test_install_and_remove_remote_scripts_syntax_and_no_double_start(self):
+        captured = []
+        class _Cap:
+            def run(self, script, timeout=30):
+                captured.append(script)
+                return ""
+        sc = m.build_persistent_fw_script(PANEL_IP, 2222, "reserve")
+        un = m.build_persistent_fw_unit(2222)
+        m._install_persistent_fw_remote(_Cap(), sc, un)
+        m._remove_persistent_fw_remote(_Cap(), 2222)
+        self.assertEqual(len(captured), 2)
+        for s in captured:
+            res = subprocess.run(["sh", "-n"], input=s, text=True, capture_output=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+        # Install script must not run start unconditionally before systemctl restart
+        inst = captured[0]
+        self.assertNotIn(f"trap - EXIT HUP INT TERM\n{m.MGMT_FW_SCRIPT} start\nif command -v systemctl", inst)
+        # Remove script must support -S INPUT and numeric proto 6 fallback
+        rem = captured[1]
+        self.assertIn("-S INPUT", rem)
+        self.assertIn('$3 != "tcp" && $3 != "6"', rem)
 
 
 if __name__ == "__main__":
