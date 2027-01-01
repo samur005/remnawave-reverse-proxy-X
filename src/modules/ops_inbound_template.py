@@ -1552,48 +1552,200 @@ def _remote_close_ufw(remote, port: int, proto: str, comment: str) -> None:
     remote.run(script, timeout=20)
 
 
+_PROBE_SECRET_KEYS = ("password", "id", "auth", "privateKey", "publicKey", "shortId", "mldsa65Verify")
+
+
+def _redact_probe_text(text: str, entry: dict | None = None, limit: int = 1800) -> str:
+    """Remove probe credentials from client output before it is stored or shown."""
+    if not isinstance(text, str):
+        text = str(text)
+    secrets_found: list[str] = []
+
+    def collect(obj) -> None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in _PROBE_SECRET_KEYS and isinstance(v, str) and len(v) >= 4:
+                    secrets_found.append(v)
+                else:
+                    collect(v)
+        elif isinstance(obj, list):
+            for v in obj:
+                collect(v)
+
+    if isinstance(entry, dict):
+        collect(entry)
+    for secret in sorted(set(secrets_found), key=len, reverse=True):
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        "[uuid]",
+        text,
+    )
+    text = re.sub(r"(?i)(password|passwd|auth|token|secret)([\"'=:\s]+)([^\s\"']+)", r"\1\2[redacted]", text)
+    text = text.replace("\x00", "")
+    if len(text) > limit:
+        text = text[:limit] + "…"
+    return text
+
+
+
+def m_tpl_protos(spec: dict):
+    return TEMPLATES[spec["templateId"]]["fwProtos"]
+
+
+def _remote_wait_inbound_ready(remote, port: int, protos, timeout: int = 90) -> str:
+    """Wait until the node is listening on the new inbound port. Bounded."""
+    port = int(port)
+    require(1 <= port <= 65535, "Некорректный порт инбаунда.")
+    timeout = max(5, min(int(timeout), 120))
+    want_tcp = "tcp" in tuple(protos)
+    want_udp = "udp" in tuple(protos)
+    checks = []
+    if want_tcp or not want_udp:
+        checks.append(f"ss -H -lnt 'sport = :{port}' 2>/dev/null | grep -q .")
+    if want_udp:
+        checks.append(f"ss -H -lnu 'sport = :{port}' 2>/dev/null | grep -q .")
+    cond = " || ".join(checks) if len(checks) == 1 else " && ".join(f"( {c} )" for c in checks)
+    script = (
+        "set +e\n"
+        f"end=$(( $(date +%s) + {timeout} ))\n"
+        "while :; do\n"
+        f"  if {cond}; then echo RWX_INBOUND_READY; exit 0; fi\n"
+        "  now=$(date +%s)\n"
+        '  if [ "$now" -ge "$end" ]; then echo RWX_INBOUND_NOT_READY; exit 0; fi\n'
+        "  sleep 1\n"
+        "done\n"
+    )
+    out = remote.run(script, timeout=timeout + 20)
+    if "RWX_INBOUND_READY" in out.splitlines():
+        return "ready"
+    raise BridgeError(
+        f"Нода не запустила инбаунд на порту {port} за {timeout} с."
+    )
+
+
+def _probe_entry_via_ipv4(entry: dict, ipv4: str) -> dict:
+    """Point the client probe at the node IPv4, keeping TLS/Reality SNI and transport Host."""
+    require(b.public_ip(ipv4) is not None, "Нет публичного IPv4 ноды для проверки клиента.")
+    out = copy.deepcopy(entry)
+    original = out.get("address")
+    if not isinstance(original, str) or not original or original == ipv4:
+        return out
+    out["address"] = ipv4
+    security = out.get("security") or "none"
+    if security in ("tls", "reality"):
+        so = out.get("securityOptions")
+        if not isinstance(so, dict):
+            so = {}
+            out["securityOptions"] = so
+        if not so.get("serverName"):
+            so["serverName"] = original
+    transport = out.get("transport")
+    if transport in ("ws", "httpupgrade", "xhttp", "grpc"):
+        to = out.get("transportOptions")
+        if not isinstance(to, dict):
+            to = {}
+            out["transportOptions"] = to
+        if transport == "grpc":
+            if not to.get("authority"):
+                to["authority"] = original
+        elif not to.get("host"):
+            to["host"] = original
+    return out
+
+
 def _remote_run_client_probe(
     remote,
     resolved_entry: dict,
     *,
     socks_port: int = 10899,
     prefer_singbox: bool = False,
+    diagnostics: dict | None = None,
 ) -> str:
     """Run a real xray (or sing-box for hysteria2) client probe on the node."""
     if prefer_singbox and resolved_entry.get("protocol") == "hysteria":
         cfg = build_singbox_hysteria2_config(resolved_entry, socks_port=socks_port)
         b64 = base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode("ascii")
-        run_cmd = 'sing-box run -c "$cfg" >/dev/null 2>&1 &'
+        run_cmd = 'sing-box run -c "$cfg" >"$log" 2>&1 &'
+        engine = "sing-box"
     else:
         ver_raw = remote.run("docker exec remnanode /usr/local/bin/xray version | head -1", timeout=10)
         m_ver = re.search(r"Xray\s+(\d+)\.", ver_raw)
         flat = bool(m_ver and int(m_ver.group(1)) >= 26)
         cfg = build_probe_config_from_resolved(resolved_entry, socks_port=socks_port, flat_outbounds=flat)
         b64 = base64.b64encode(json.dumps(cfg, separators=(",", ":")).encode()).decode("ascii")
-        run_cmd = 'docker exec -i remnanode /usr/local/bin/xray run -c /dev/stdin < "$cfg" >/dev/null 2>&1 &'
+        run_cmd = 'docker exec -i remnanode /usr/local/bin/xray run -c stdin: < "$cfg" >"$log" 2>&1 &'
+        engine = "xray"
 
     script = (
-        "set -eu\n"
+        "set +e\n"
         "cfg=$(mktemp /tmp/rwx-inbtpl-probe-XXXXXX.json)\n"
-        'chmod 600 "$cfg"\n'
+        "log=$(mktemp /tmp/rwx-inbtpl-probe-XXXXXX.log)\n"
+        "err=$(mktemp /tmp/rwx-inbtpl-probe-XXXXXX.err)\n"
+        'chmod 600 "$cfg" "$log" "$err"\n'
         'pid=""\n'
         "cleanup() {\n"
         '    [ -n "$pid" ] && kill "$pid" 2>/dev/null || true\n'
-        '    rm -f "$cfg"\n'
+        '    rm -f "$cfg" "$log" "$err"\n'
         "}\n"
         "trap cleanup EXIT\n"
         f"printf '%s' '{b64}' | base64 -d > \"$cfg\"\n"
         f"{run_cmd}\n"
         "pid=$!\n"
-        "for i in 1 2 3 4 5 6 7 8; do\n"
-        f"    if ss -H -lnt 'sport = :{socks_port}' | grep -q .; then break; fi\n"
+        "socks=0\n"
+        "for i in 1 2 3 4 5 6 7 8 9 10; do\n"
+        f"    if ss -H -lnt 'sport = :{socks_port}' | grep -q .; then socks=1; break; fi\n"
         "    sleep 0.5\n"
         "done\n"
-        f"curl -4fsS --socks5-hostname 127.0.0.1:{socks_port} --connect-timeout 8 --max-time 15 {b.PROBE_URL}\n"
+        'if [ "$socks" != 1 ]; then\n'
+        "    echo RWX_PROBE_FAIL socks-not-listening\n"
+        '    echo "--- client ---"\n'
+        '    tail -c 1500 "$log"\n'
+        "    exit 0\n"
+        "fi\n"
+        f"out=$(curl -4sS --socks5-hostname 127.0.0.1:{socks_port} --connect-timeout 8 --max-time 15 {b.PROBE_URL} 2>\"$err\")\n"
+        "rc=$?\n"
+        'if [ "$rc" -eq 0 ] && [ -n "$out" ]; then\n'
+        "    echo RWX_PROBE_OK\n"
+        '    printf \'%s\\n\' "$out"\n'
+        "    exit 0\n"
+        "fi\n"
+        'echo "RWX_PROBE_FAIL curl_rc=$rc"\n'
+        'echo "--- curl ---"\n'
+        'tail -c 800 "$err"\n'
+        'echo "--- client ---"\n'
+        'tail -c 1500 "$log"\n'
+        "exit 0\n"
     )
-    ip = remote.run(script, timeout=35).splitlines()[-1].strip()
-    require(b.public_ip(ip) is not None, "Проверка клиента не вернула публичный IP.")
-    return ip
+    raw = remote.run(script, timeout=45)
+    lines = raw.splitlines()
+    marker = next((ln for ln in lines if ln.startswith("RWX_PROBE_")), "")
+    detail = _redact_probe_text("\n".join(ln for ln in lines if not ln.startswith("RWX_PROBE_")), resolved_entry)
+    if diagnostics is not None:
+        diagnostics["engine"] = engine
+        diagnostics["address"] = resolved_entry.get("address")
+        diagnostics["port"] = resolved_entry.get("port")
+        diagnostics["marker"] = marker
+        diagnostics["output"] = detail
+    if marker == "RWX_PROBE_OK":
+        ip = ""
+        for ln in lines:
+            if ln.startswith("RWX_PROBE_"):
+                continue
+            if ln.strip():
+                ip = ln.strip()
+                break
+        if b.public_ip(ip) is None:
+            reason = "Проверка клиента не вернула публичный IP."
+            if detail:
+                reason += " " + detail
+            raise BridgeError(reason)
+        return ip
+    reason = marker or "нет ответа проверки клиента"
+    if detail:
+        reason = reason + ": " + detail.replace("\n", " | ")
+    raise BridgeError("Проверка клиента не удалась (" + _redact_probe_text(reason, resolved_entry, 900) + ").")
+
 
 
 def _load_operations(directory: Path) -> list[tuple[Path, dict]]:
@@ -1727,18 +1879,44 @@ def _undo_items(panel, journal_data: dict, *, remote_factory=b.Remote) -> list[s
     return errors
 
 
-def _cleanup_probe_artifacts(panel, username: str, squad_uuid: str | None) -> None:
+def _probe_user_delete_ref(user: dict) -> str | None:
+    """Panel lookup by username returns numeric id; uuid is only a fallback."""
+    ident = user.get("id")
+    if type(ident) is int and ident > 0:
+        return str(ident)
+    if isinstance(ident, str) and ident.isdigit() and int(ident) > 0:
+        return ident
+    uu = user.get("uuid")
+    if isinstance(uu, str) and uu:
+        try:
+            return b.uid(uu)
+        except Exception:
+            return None
+    return None
+
+
+def _cleanup_probe_artifacts(panel, username: str, squad_uuid: str | None) -> list[str]:
+    errors: list[str] = []
     try:
         u = panel.user(username)
-        if u and u.get("uuid"):
-            panel.request("DELETE", "users/" + b.uid(u["uuid"]), missing=True)
-    except Exception:
-        pass
+        if u:
+            ref = _probe_user_delete_ref(u)
+            if not ref:
+                errors.append(f"пользователь {username}: нет идентификатора для удаления")
+            else:
+                panel.request("DELETE", "users/" + ref, missing=True)
+                if panel.user(username) is not None:
+                    errors.append(f"пользователь {username} не удалён")
+    except Exception as exc:
+        errors.append(f"пользователь {username}: {exc}")
     if squad_uuid:
         try:
             panel.request("DELETE", "internal-squads/" + b.uid(squad_uuid), missing=True)
-        except Exception:
-            pass
+            if panel.squad(squad_uuid) is not None:
+                errors.append(f"временный сквад {squad_uuid} не удалён")
+        except Exception as exc:
+            errors.append(f"временный сквад {squad_uuid}: {exc}")
+    return errors
 
 
 def catalog(panel, directory: Path) -> dict:
@@ -2083,6 +2261,9 @@ def apply(
 
     probe_username = f"rwx_inbtpl_{op_id[:12]}"
     probe_squad_uuid: str | None = None
+    apply_result = None
+    apply_error = None
+    cleanup_errors: list[str] = []
 
     try:
         if backup_create is not None:
@@ -2182,6 +2363,14 @@ def apply(
                 )
                 b.write_state(journal_path, journal_data)
 
+        ready_rows = []
+        for n in snap["nodes"]:
+            rem_ready = remote_factory(n["ip"], n["address"])
+            _remote_wait_inbound_ready(rem_ready, spec["port"], m_tpl_protos(spec))
+            ready_rows.append({"node": n["name"], "port": spec["port"], "status": "ready"})
+        journal_data["inboundReady"] = ready_rows
+        b.write_state(journal_path, journal_data)
+
         probe_sq = panel.request(
             "POST",
             "internal-squads",
@@ -2240,24 +2429,62 @@ def apply(
             proxies = raw_sub.get("resolvedProxyConfigs", [])
             matched = [p for p in proxies if (p.get("metadata") or {}).get("uuid") == host_uuid]
             require(len(matched) == 1, "Тестовая подписка не содержит ровно один новый хост.")
-            entry = matched[0]
+            entry = _probe_entry_via_ipv4(matched[0], primary["ip"])
+            probe_diag: dict = {
+                "subscriptionAddress": matched[0].get("address"),
+                "probeAddress": entry.get("address"),
+                "attempts": [],
+            }
+            journal_data["probe"] = probe_diag
+            b.write_state(journal_path, journal_data)
             if probe_runner is not None:
                 got_ip = probe_runner(primary_rem, entry, primary["egressIp"])
             else:
                 try:
-                    got_ip = _remote_run_client_probe(primary_rem, entry, socks_port=10899, prefer_singbox=False)
-                except Exception:
+                    got_ip = _remote_run_client_probe(
+                        primary_rem, entry, socks_port=10899, prefer_singbox=False, diagnostics=probe_diag
+                    )
+                except Exception as probe_exc:
+                    probe_diag["attempts"].append(
+                        {
+                            "engine": probe_diag.get("engine"),
+                            "marker": probe_diag.get("marker"),
+                            "output": probe_diag.get("output"),
+                            "error": _redact_probe_text(str(probe_exc), entry),
+                        }
+                    )
+                    b.write_state(journal_path, journal_data)
                     if spec["templateId"] == "hysteria2" and primary.get("hasSingBox"):
-                        got_ip = _remote_run_client_probe(primary_rem, entry, socks_port=10899, prefer_singbox=True)
+                        got_ip = _remote_run_client_probe(
+                            primary_rem, entry, socks_port=10899, prefer_singbox=True, diagnostics=probe_diag
+                        )
                     else:
                         raise
+            probe_diag["resultIp"] = got_ip
+            b.write_state(journal_path, journal_data)
             require(
                 got_ip == primary["egressIp"],
                 f"Выходной IP клиента ({got_ip}) не совпал с IP ноды ({primary['egressIp']}).",
             )
             egress_ip = got_ip
 
-        b.wait_probe(_run_verify, f"Реальный клиент ({spec['templateId']}) не подтвердил выход через ноду.")
+        last_probe_error = {"text": ""}
+        _orig_verify = _run_verify
+
+        def _run_verify_capture() -> None:
+            try:
+                _orig_verify()
+            except Exception as exc:
+                last_probe_error["text"] = _redact_probe_text(str(exc), None, 900)
+                raise
+
+        try:
+            b.wait_probe(_run_verify_capture, f"Реальный клиент ({spec['templateId']}) не подтвердил выход через ноду.")
+        except BridgeError as exc:
+            detail = last_probe_error["text"]
+            if detail and detail not in str(exc):
+                raise BridgeError(f"{exc} Причина: {detail}") from None
+            raise
 
         for su in spec["squadUuids"]:
             sq = panel.squad(su)
@@ -2291,7 +2518,7 @@ def apply(
         journal_data["verified"] = True
         b.write_state(journal_path, journal_data)
 
-        return {
+        apply_result = {
             "operationId": op_id,
             "status": "completed",
             "templateId": spec["templateId"],
@@ -2305,6 +2532,7 @@ def apply(
             "verified": True,
         }
     except Exception as exc:
+        apply_error = exc
         rollback_errors = _undo_items(panel, journal_data, remote_factory=remote_factory)
         journal_data["status"] = "recovered" if not rollback_errors else "rollback_failed"
         journal_data["lastError"] = str(exc)[:300]
@@ -2312,14 +2540,30 @@ def apply(
             journal_data["rollbackErrors"] = rollback_errors
         b.write_state(journal_path, journal_data)
         if rollback_errors:
-            raise BridgeError(
+            apply_error = BridgeError(
                 "Применение не завершилось, автооткат выполнен частично — запустите recover."
-            ) from None
-        if isinstance(exc, BridgeError):
-            raise
-        raise BridgeError("Ошибка применения шаблона инбаунда; все изменения откачены.") from None
+            )
+        elif isinstance(exc, BridgeError):
+            apply_error = exc
+        else:
+            apply_error = BridgeError("Ошибка применения шаблона инбаунда; все изменения откачены.")
     finally:
-        _cleanup_probe_artifacts(panel, probe_username, probe_squad_uuid)
+        cleanup_errors = _cleanup_probe_artifacts(panel, probe_username, probe_squad_uuid)
+        if cleanup_errors:
+            journal_data["cleanupErrors"] = cleanup_errors
+            b.write_state(journal_path, journal_data)
+
+    if cleanup_errors:
+        if apply_error is not None:
+            raise BridgeError(
+                str(apply_error) + " Очистка тестовых артефактов не удалась: " + "; ".join(cleanup_errors)
+            ) from None
+        raise BridgeError(
+            "Шаблон применён, но очистка тестовых артефактов не удалась: " + "; ".join(cleanup_errors)
+        )
+    if apply_error is not None:
+        raise apply_error
+    return apply_result
 
 
 def status(directory: Path) -> dict:
