@@ -1,4 +1,4 @@
-"""CDN xHTTP (MWS CDN) VLESS XHTTP inbound -> nginx origin -> host -> squad -> subscription.
+"""CDN xHTTP VLESS XHTTP inbound -> nginx origin -> host -> squad -> subscription.
 
 Automates the full lifecycle on an enrolled node and panel:
   plan (preflight) -> apply (DB backup, profile inbound, node activeInbounds,
@@ -6,7 +6,7 @@ Automates the full lifecycle on an enrolled node and panel:
   origin + CDN xray probes, automatic rollback on origin failure) ->
   status / recover / remove (plan + apply).
 
-MWS CDN resources themselves are configured in the MWS cloud console and are
+CDN resources themselves are configured at the CDN provider and are
 not created by this module.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ PATH_RE = re.compile(r"/[A-Za-z0-9/_.-]{1,126}\Z")
 DEFAULT_PORT = 2053
 DEFAULT_PATH = "/static/media/live/segment0.ts"
 NOTICE_RU = (
-    "Ресурс CDN создаётся вручную в консоли MWS CDN. Мастер настроит origin на ноде, "
+    "Ресурс CDN создаётся вручную у вашего CDN-провайдера. Мастер настроит origin на ноде, "
     "инбаунд в профиле, хост и добавит его в выбранные сквады подписки."
 )
 
@@ -89,7 +89,7 @@ def suggest_tag(country_label: str, used_tags: set[str]) -> str:
 
 
 def build_xhttp_settings(path: str) -> dict:
-    """Exact production VLESS XHTTP settings verified with MWS CDN."""
+    """Production VLESS XHTTP settings used by the CDN origin."""
     return {
         "host": "",
         "mode": "packet-up",
@@ -232,6 +232,326 @@ def remove_nginx_location(config_text: str, op_id: str) -> str:
     return pattern.sub("", config_text)
 
 
+
+NGINX_TARGET_RE = re.compile(r"(?:dedicated|srv:[a-f0-9]{12})\Z")
+DEDICATED_HOST_FILE = "/etc/nginx/conf.d/rwx-cdn-xhttp.conf"
+
+
+def _iter_server_blocks(text: str):
+    idx = 0
+    n = len(text)
+    while idx < n:
+        m = re.search(r"(?m)^\s*server\s*\{", text[idx:])
+        if not m:
+            break
+        brace_open = idx + m.end() - 1
+        depth = 0
+        pos = brace_open
+        end = -1
+        while pos < n:
+            ch = text[pos]
+            if ch == "#":
+                nl = text.find("\n", pos)
+                pos = n if nl == -1 else nl + 1
+                continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = pos
+                    break
+            pos += 1
+        if end == -1:
+            break
+        yield brace_open, end, text[brace_open + 1 : end]
+        idx = end + 1
+
+
+def _server_names(body: str) -> list[str]:
+    names = []
+    for m in re.finditer(r"(?m)^\s*server_name\s+([^;]+);", body):
+        names.extend(tok for tok in m.group(1).split() if tok)
+    return names
+
+
+def _listen_lines(body: str) -> list[str]:
+    return [m.group(1).strip() for m in re.finditer(r"(?m)^\s*listen\s+([^;]+);", body)]
+
+
+def _is_public_443_ssl(listens: list[str]) -> bool:
+    for item in listens:
+        parts = item.split()
+        if "ssl" not in parts or "unix:" in item:
+            continue
+        addr = parts[0]
+        if addr == "443" or re.search(r":443$", addr):
+            return True
+    return False
+
+
+def _is_unix_ssl(listens: list[str]) -> bool:
+    return any("unix:" in item and "ssl" in item.split() for item in listens)
+
+
+def _cert_paths(body: str) -> tuple[str, str]:
+    cert = key = ""
+    m = re.search(r"(?m)^\s*ssl_certificate\s+([^;]+);", body)
+    if m:
+        cert = m.group(1).strip().strip('"').strip("'")
+    m = re.search(r"(?m)^\s*ssl_certificate_key\s+([^;]+);", body)
+    if m:
+        key = m.group(1).strip().strip('"').strip("'")
+    return cert, key
+
+
+def _sid(runtime: str, path: str, index: int, names: list[str]) -> str:
+    import hashlib
+    raw = "|".join([runtime, path, str(index), ",".join(names)])
+    return hashlib.sha256(raw.encode()).hexdigest()[:12]
+
+
+def parse_nginx_servers(files: list[dict]) -> list[dict]:
+    servers = []
+    for f in files:
+        text = f.get("text") or ""
+        path = f.get("path") or ""
+        runtime = f.get("runtime") or "host"
+        for index, (_start, _end, body) in enumerate(_iter_server_blocks(text)):
+            listens = _listen_lines(body)
+            names = _server_names(body)
+            cert, key = _cert_paths(body)
+            servers.append(
+                {
+                    "id": "srv:" + _sid(runtime, path, index, names),
+                    "file": path,
+                    "runtime": runtime,
+                    "index": index,
+                    "serverNames": names,
+                    "listens": listens,
+                    "public443": _is_public_443_ssl(listens),
+                    "unixSsl": _is_unix_ssl(listens),
+                    "rejectHandshake": bool(re.search(r"ssl_reject_handshake\s+on", body)),
+                    "hasLive": "/static/media/live" in body,
+                    "cert": cert,
+                    "key": key,
+                }
+            )
+    return servers
+
+
+def _node_hostnames(node_address: str, servers: list[dict]) -> set[str]:
+    names: set[str] = set()
+    addr = (node_address or "").strip().lower().rstrip(".")
+    if addr and not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", addr):
+        names.add(addr)
+    for s in servers:
+        if s["runtime"] == "docker" and not s["rejectHandshake"]:
+            for n in s["serverNames"]:
+                if n != "_" and not n.startswith("*"):
+                    names.add(n.lower())
+    return names
+
+
+def _host_cert(server: dict, inventory: dict) -> tuple[str, str]:
+    cert, key = server.get("cert") or "", server.get("key") or ""
+    if server.get("runtime") != "docker":
+        return cert, key
+    mounts = inventory.get("dockerMounts") or []
+
+    def to_host(p: str) -> str:
+        for mnt in mounts:
+            dest = (mnt.get("destination") or "").rstrip("/")
+            src = (mnt.get("source") or "").rstrip("/")
+            if not dest:
+                continue
+            if p == dest:
+                return src
+            if p.startswith(dest + "/"):
+                return src + p[len(dest):]
+        return p
+
+    return to_host(cert), to_host(key)
+
+
+def select_nginx_origin(inventory: dict, node_address: str, location_prefix: str, requested: str = "") -> dict:
+    """Choose the CDN origin nginx deterministically. Never silently pick an unrelated site."""
+    servers = parse_nginx_servers(inventory.get("files") or [])
+    owners = inventory.get("port443") or []
+    host_owns_v4 = any(
+        o.get("proc") == "nginx" and not str(o.get("addr", "")).startswith("[")
+        for o in owners
+    )
+    xray_owns_443 = any(o.get("proc") in ("rw-core", "xray") for o in owners)
+    docker_present = bool(inventory.get("dockerNginx"))
+
+    def reachable(s: dict) -> bool:
+        if s["rejectHandshake"]:
+            return False
+        if not (s["public443"] or s["unixSsl"]):
+            return False
+        if s["runtime"] == "host" and s["public443"] and host_owns_v4:
+            return True
+        # If host nginx owns IPv4 :443, CDN origin traffic on IPv4 lands there,
+        # not on the unix-socket nginx behind Xray on another address family.
+        if host_owns_v4:
+            return False
+        if s["unixSsl"] and xray_owns_443:
+            return True
+        return False
+
+    candidates = [s for s in servers if reachable(s)]
+    hostnames = _node_hostnames(node_address, servers)
+
+    def is_origin(s: dict) -> bool:
+        names = {n.lower() for n in s["serverNames"]}
+        if names & hostnames:
+            return True
+        return s["runtime"] == "docker" and str(s["file"]).endswith("/opt/remnanode/nginx.conf") and bool(names - {"_"})
+
+    live = [s for s in candidates if s["hasLive"]]
+    origin = [s for s in candidates if is_origin(s)]
+
+    chosen = None
+    reason = ""
+    action = "add_location"
+    if requested and requested != "dedicated":
+        match = next((s for s in candidates if s["id"] == requested), None)
+        require(match is not None, "Выбранный nginx-сайт недоступен или не обслуживает origin CDN.")
+        chosen = match
+        reason = "выбран пользователем"
+        action = "reuse_existing" if match["hasLive"] else "add_location"
+    elif requested == "dedicated" or (not live and not origin):
+        action = "create_server"
+        reason = "отдельный server-блок origin CDN"
+    elif live:
+        chosen = sorted(live, key=lambda s: (s["file"], s["index"]))[0]
+        reason = "уже обслуживает /static/media/live/"
+        action = "reuse_existing"
+    else:
+        chosen = sorted(origin, key=lambda s: (0 if s["runtime"] == "docker" else 1, s["file"], s["index"]))[0]
+        reason = "origin-сайт ноды Remnawave"
+        action = "reuse_existing" if chosen["hasLive"] else "add_location"
+
+    cert_source = chosen
+    if cert_source is None:
+        pool = [s for s in servers if is_origin(s) and s["cert"] and not s["rejectHandshake"]]
+        if not pool:
+            pool = [s for s in servers if s["cert"] and not s["rejectHandshake"] and s["runtime"] == "docker"]
+        cert_source = sorted(pool, key=lambda s: (s["file"], s["index"]))[0] if pool else None
+
+    if action == "create_server":
+        runtime = "host" if host_owns_v4 else ("docker" if docker_present else "")
+        require(runtime, "На ноде нет nginx, который принимает origin CDN (host nginx на 443 или remnawave-nginx за Xray).")
+        if runtime == "host":
+            nginx_file = DEDICATED_HOST_FILE
+            cert, key = _host_cert(cert_source, inventory) if cert_source else ("", "")
+            listen_mode = "public443"
+        else:
+            nginx_file = "/opt/remnanode/nginx.conf"
+            cert = (cert_source or {}).get("cert") or ""
+            key = (cert_source or {}).get("key") or ""
+            listen_mode = "unix"
+        names = sorted(hostnames)
+        server_name = names[0] if names else ""
+        require(
+            bool(cert and key and server_name),
+            "Не найден действующий сертификат ноды для отдельного origin-сайта CDN xHTTP.",
+        )
+        chosen_file = nginx_file
+        chosen_runtime = runtime
+        chosen_name = server_name
+        chosen_id = "dedicated"
+    else:
+        chosen_file = chosen["file"]
+        chosen_runtime = chosen["runtime"]
+        chosen_name = next((n for n in chosen["serverNames"] if n != "_" and not n.startswith("*")), "")
+        chosen_id = chosen["id"]
+        listen_mode = "public443" if chosen["public443"] else "unix"
+        cert = chosen.get("cert") or ""
+        key = chosen.get("key") or ""
+
+    public_candidates = [
+        {
+            "id": s["id"],
+            "file": s["file"],
+            "runtime": s["runtime"],
+            "serverNames": s["serverNames"],
+            "listens": s["listens"],
+            "hasLive": s["hasLive"],
+            "origin": is_origin(s),
+        }
+        for s in candidates
+    ]
+    return {
+        "nginxFile": chosen_file,
+        "nginxRuntime": chosen_runtime,
+        "nginxServerName": chosen_name,
+        "nginxAction": action,
+        "nginxChoice": chosen_id,
+        "nginxReason": reason,
+        "nginxListenMode": listen_mode,
+        "nginxCert": cert if action == "create_server" else "",
+        "nginxKey": key if action == "create_server" else "",
+        "nginxIndex": None if chosen is None else chosen["index"],
+        "nginxCandidates": public_candidates,
+    }
+
+
+def render_dedicated_server(op_id: str, server_name: str, cert: str, key: str, location_prefix: str, port: int, listen_mode: str) -> str:
+    require(ID.fullmatch(op_id), "Некорректный идентификатор операции.")
+    require(bool(server_name) and re.fullmatch(r"[A-Za-z0-9.-]{1,253}", server_name) is not None, "Некорректное имя origin-сайта.")
+    if listen_mode == "unix":
+        listen = "    listen unix:/dev/shm/nginx.sock ssl proxy_protocol;\n"
+    else:
+        listen = "    listen 443 ssl;\n"
+    block = render_nginx_location_block(op_id, location_prefix, port)
+    return (
+        f"# BEGIN RWX-CDN4G-SERVER {op_id}\n"
+        "server {\n"
+        f"{listen}"
+        f"    server_name {server_name};\n"
+        f"    ssl_certificate {cert};\n"
+        f"    ssl_certificate_key {key};\n"
+        f"{block}"
+        "}\n"
+        f"# END RWX-CDN4G-SERVER {op_id}\n"
+    )
+
+
+def inject_nginx_location_into_server(
+    config_text: str,
+    op_id: str,
+    location_prefix: str,
+    port: int,
+    server_name: str,
+    server_index: int | None = None,
+) -> str:
+    begin_marker = f"# BEGIN RWX-CDN4G {op_id}"
+    if begin_marker in config_text:
+        return config_text
+    block = render_nginx_location_block(op_id, location_prefix, port)
+    for index, (_start, end, body) in enumerate(_iter_server_blocks(config_text)):
+        names = _server_names(body)
+        if server_index is not None and index != server_index:
+            continue
+        if server_index is None and server_name and server_name not in names:
+            continue
+        prefix = config_text[:end]
+        if prefix and not prefix.endswith("\n"):
+            prefix += "\n"
+        return prefix + block + config_text[end:]
+    raise BridgeError("В выбранном файле nginx не найден server-блок для origin CDN xHTTP.")
+
+
+def remove_dedicated_server(config_text: str, op_id: str) -> str:
+    require(ID.fullmatch(op_id), "Некорректный идентификатор операции.")
+    pattern = re.compile(
+        rf"(?ms)^[ \t]*# BEGIN RWX-CDN4G-SERVER {re.escape(op_id)}\n.*?^[ \t]*# END RWX-CDN4G-SERVER {re.escape(op_id)}\n?"
+    )
+    return pattern.sub("", config_text)
+
+
 def validate_spec(payload) -> dict:
     if not isinstance(payload, dict):
         raise ValueError("Invalid cdn4g payload")
@@ -245,6 +565,7 @@ def validate_spec(payload) -> dict:
         "squadUuids",
         "tag",
         "remark",
+        "nginxTarget",
     }
     if not set(payload).issubset(allowed_keys):
         raise ValueError("Unexpected cdn4g payload keys")
@@ -258,7 +579,7 @@ def validate_spec(payload) -> dict:
     require(bool(country_label), "Укажите название страны/локации.")
 
     domain = b.fqdn(payload.get("cdnDomain"))
-    require(domain is not None, "Укажите корректный CDN-домен (например, top1234567890.mwscdn.ru).")
+    require(domain is not None, "Укажите корректный CDN-домен (например, cdn.example.com).")
 
     origin_port = payload.get("originPort", DEFAULT_PORT)
     origin_port = b.portnum(origin_port)
@@ -294,6 +615,14 @@ def validate_spec(payload) -> dict:
     if not isinstance(remark_raw, str):
         raise ValueError("Invalid remark")
     remark = b.label(remark_raw.strip(), 80)
+    nginx_target_raw = payload.get("nginxTarget", "")
+    if nginx_target_raw is None:
+        nginx_target_raw = ""
+    if not isinstance(nginx_target_raw, str):
+        raise ValueError("Invalid nginxTarget")
+    nginx_target = nginx_target_raw.strip()
+    if nginx_target:
+        require(NGINX_TARGET_RE.fullmatch(nginx_target) is not None, "Некорректный выбор nginx-сайта.")
     if not remark:
         remark = country_label if "4G" in country_label.upper() else f"{country_label} 4G"
 
@@ -308,6 +637,7 @@ def validate_spec(payload) -> dict:
         "squadUuids": squad_uuids,
         "tag": tag,
         "remark": remark,
+        "nginxTarget": nginx_target,
     }
 
 
@@ -316,7 +646,7 @@ def resolve_cdn_domain(domain: str) -> list[str]:
         infos = socket.getaddrinfo(domain + ".", 443, socket.AF_UNSPEC, socket.SOCK_STREAM)
     except (OSError, ValueError):
         raise BridgeError(
-            "CDN-домен не резолвится в DNS. Проверьте имя ресурса в консоли MWS CDN."
+            "CDN-домен не резолвится в DNS. Проверьте имя CDN-ресурса у вашего CDN-провайдера."
         ) from None
     ips = sorted({info[4][0] for info in infos if info and info[4]})
     require(bool(ips), "CDN-домен не вернул IP-адресов в DNS.")
@@ -324,105 +654,205 @@ def resolve_cdn_domain(domain: str) -> list[str]:
 
 
 def _remote_preflight(remote, port: int, location_prefix: str) -> dict:
+    """Collect node facts. Always exits 0 so each failed check can be named."""
     p = b.portnum(port)
-    loc_b64 = base64.b64encode(location_prefix.encode()).decode("ascii")
-    script = rf"""set -eu
-[ "$(id -u)" = 0 ]
-[ "$(docker inspect -f '{{{{.State.Running}}}} {{{{.HostConfig.NetworkMode}}}}' remnanode)" = 'true host' ]
-docker exec remnanode test -x /usr/local/bin/xray
-command -v nginx >/dev/null
-command -v python3 >/dev/null
-systemctl is-active --quiet nginx
-nginx -t >/dev/null 2>&1
-listeners=$(ss -H -lnt 'sport = :{p}')
-[ -z "$listeners" ]
-python3 - {p} {loc_b64} <<'PYEOF'
-import base64, glob, json, os, re, subprocess, sys
+    script = rf"""python3 - {p} <<'PYEOF'
+import glob, json, os, subprocess, sys
 
 port = int(sys.argv[1])
-loc = base64.b64decode(sys.argv[2]).decode("utf-8")
+checks = []
 
-candidates = sorted(glob.glob("/etc/nginx/sites-enabled/*") + glob.glob("/etc/nginx/conf.d/*.conf"))
-found_file = None
-server_name = ""
-reused = False
+def add(cid, ok, detail):
+    checks.append({{"id": cid, "ok": bool(ok), "detail": detail}})
 
-for path in candidates:
-    if not os.path.isfile(path):
-        continue
+add("root", os.geteuid() == 0, "процесс проверки запущен от root" if os.geteuid() == 0 else "нет прав root")
+
+def run(cmd):
     try:
-        text = open(path, "r", encoding="utf-8", errors="replace").read()
-    except OSError:
-        continue
-    if not re.search(r"(?m)^\s*listen\s+[^;]*443\b[^;]*\bssl\b", text):
-        continue
-    found_file = os.path.realpath(path)
-    m_sn = re.search(r"(?m)^\s*server_name\s+([^;]+);", text)
-    if m_sn:
-        for tok in m_sn.group(1).split():
-            if tok and tok != "_" and not tok.startswith("*"):
-                server_name = tok
-                break
-    if f"location {{loc}}" in text and f"127.0.0.1:{{port}}" in text:
-        reused = True
-    break
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15)
+        return r.returncode, r.stdout, r.stderr
+    except Exception as exc:
+        return 127, "", type(exc).__name__
 
-ufw_status = "inactive"
-try:
-    out = subprocess.check_output(["ufw", "status"], stderr=subprocess.DEVNULL, text=True, timeout=5)
-    if "Status: active" in out:
-        ufw_status = "active"
-except Exception:
-    ufw_status = "unknown"
+rc, out, err = run(["docker", "inspect", "-f", "{{{{.State.Running}}}} {{{{.HostConfig.NetworkMode}}}}", "remnanode"])
+node_ok = rc == 0 and out.strip() == "true host"
+add("remnanode", node_ok, out.strip() if rc == 0 else "контейнер remnanode не найден")
+
+rc, out, err = run(["docker", "exec", "remnanode", "test", "-x", "/usr/local/bin/xray"])
+add("xray", rc == 0, "xray внутри remnanode доступен" if rc == 0 else "внутри remnanode нет /usr/local/bin/xray")
+
+rc, out, err = run(["python3", "--version"])
+add("python3", rc == 0, "python3 есть" if rc == 0 else "python3 не найден")
+
+rc, out, err = run(["ss", "-H", "-lnt", "sport = :%d" % port])
+busy = bool(out.strip())
+add("originPort", rc == 0 and not busy, ("порт %d свободен" % port) if not busy else ("порт %d уже занят: " % port) + out.strip()[:180])
+
+host_nginx = False
+rc, out, err = run(["sh", "-c", "command -v nginx"])
+if rc == 0:
+    rc2, active, _ = run(["systemctl", "is-active", "nginx"])
+    rc3, _, terr = run(["nginx", "-t"])
+    host_nginx = rc2 == 0 and rc3 == 0
+    add("hostNginx", host_nginx, "host nginx активен, nginx -t успешен" if host_nginx else "host nginx найден, но не активен или nginx -t не прошёл")
+else:
+    add("hostNginx", True, "host nginx не установлен")
+
+docker_nginx = False
+mounts = []
+rc, out, err = run(["docker", "inspect", "-f", "{{{{.State.Running}}}}", "remnawave-nginx"])
+if rc == 0 and out.strip() == "true":
+    docker_nginx = True
+    rc_m, mout, _ = run(["docker", "inspect", "-f", "{{{{range .Mounts}}}}{{{{.Source}}}}|{{{{.Destination}}}}{{{{println}}}}{{{{end}}}}", "remnawave-nginx"])
+    for line in mout.splitlines():
+        if "|" in line:
+            src, dest = line.split("|", 1)
+            mounts.append({{"source": src, "destination": dest}})
+    rc_t, _, _ = run(["docker", "exec", "remnawave-nginx", "nginx", "-t"])
+    add("dockerNginx", rc_t == 0, "контейнер remnawave-nginx запущен, nginx -t успешен" if rc_t == 0 else "remnawave-nginx запущен, но nginx -t не прошёл")
+    if rc_t != 0:
+        docker_nginx = False
+else:
+    add("dockerNginx", True, "контейнер remnawave-nginx не используется")
+
+if not host_nginx and not docker_nginx:
+    add("nginx", False, "нет рабочего nginx: на хосте nginx не установлен или не запущен, контейнер remnawave-nginx тоже недоступен")
+else:
+    where = []
+    if host_nginx:
+        where.append("host nginx")
+    if docker_nginx:
+        where.append("контейнер remnawave-nginx")
+    add("nginx", True, "найден " + " и ".join(where))
+
+port443 = []
+rc, out, err = run(["ss", "-H", "-lntp"])
+for line in out.splitlines():
+    parts = line.split()
+    if len(parts) < 4:
+        continue
+    addr = parts[3]
+    if not (addr.endswith(":443")):
+        continue
+    proc = ""
+    if "users:" in line:
+        frag = line.split("users:", 1)[1]
+        if "((" in frag:
+            proc = frag.split("((", 1)[1].split('"', 2)[1] if '"' in frag else ""
+    port443.append({{"addr": addr, "proc": proc}})
+
+files = []
+if host_nginx:
+    paths = sorted(set(glob.glob("/etc/nginx/sites-enabled/*") + glob.glob("/etc/nginx/conf.d/*.conf")))
+    for path in paths:
+        real = os.path.realpath(path)
+        if not os.path.isfile(real):
+            continue
+        try:
+            text = open(real, "r", encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        files.append({{"path": real, "runtime": "host", "text": text}})
+
+if docker_nginx:
+    rc, listing, _ = run(["docker", "exec", "remnawave-nginx", "sh", "-c", "ls -1 /etc/nginx/conf.d/*.conf 2>/dev/null"])
+    for cpath in listing.split():
+        rc, text, _ = run(["docker", "exec", "remnawave-nginx", "cat", cpath])
+        if rc != 0:
+            continue
+        host_path = cpath
+        for mnt in mounts:
+            dest = mnt["destination"]
+            if cpath == dest:
+                host_path = mnt["source"]
+                break
+        files.append({{"path": host_path, "runtime": "docker", "containerPath": cpath, "text": text}})
 
 print(json.dumps({{
-    "nginxFile": found_file,
-    "nginxServerName": server_name,
-    "nginxAction": "reuse_existing" if reused else "add_location",
-    "ufwStatus": ufw_status,
-}}))
+    "inventory": "cdn4gInventory",
+    "checks": checks,
+    "hostNginx": host_nginx,
+    "dockerNginx": docker_nginx,
+    "dockerMounts": mounts,
+    "port443": port443,
+    "files": files,
+}}, ensure_ascii=False))
 PYEOF
 """
-    raw = remote.run(script, timeout=30)
+    raw = remote.run(script, timeout=40)
     try:
         info = json.loads(raw.splitlines()[-1])
     except (ValueError, IndexError):
         raise BridgeError("Не удалось разобрать ответ preflight-проверки ноды.") from None
-    require(
-        isinstance(info, dict) and isinstance(info.get("nginxFile"), str) and info["nginxFile"].startswith("/etc/nginx/"),
-        "На ноде не найден активный HTTPS-сайт nginx (listen 443 ssl) для origin.",
-    )
+    checks = info.get("checks") if isinstance(info, dict) else None
+    require(isinstance(checks, list), "Не удалось разобрать ответ preflight-проверки ноды.")
+    failed = [c for c in checks if isinstance(c, dict) and not c.get("ok")]
+    if failed:
+        parts = []
+        for c in failed:
+            parts.append(f"{c.get('id')}: {c.get('detail')}")
+        raise BridgeError("Предпроверка CDN xHTTP не прошла: " + "; ".join(parts))
     return info
 
 
-def _remote_apply_nginx(remote, nginx_file: str, op_id: str, location_prefix: str, port: int) -> str:
-    require(nginx_file.startswith("/etc/nginx/") and ".." not in nginx_file, "Недопустимый путь файла nginx.")
+def _nginx_path_ok(nginx_file: str) -> None:
+    require(
+        isinstance(nginx_file, str)
+        and ".." not in nginx_file
+        and (nginx_file.startswith("/etc/nginx/") or nginx_file == "/opt/remnanode/nginx.conf"),
+        "Недопустимый путь файла nginx.",
+    )
+
+
+def _remote_apply_nginx(remote, snap: dict, op_id: str, location_prefix: str, port: int) -> str:
+    nginx_file = snap["nginxFile"]
+    _nginx_path_ok(nginx_file)
     require(ID.fullmatch(op_id), "Некорректный идентификатор операции.")
-    block_b64 = base64.b64encode(render_nginx_location_block(op_id, location_prefix, port).encode()).decode("ascii")
-    file_b64 = base64.b64encode(nginx_file.encode()).decode("ascii")
+    action = snap.get("nginxAction") or "add_location"
+    runtime = snap.get("nginxRuntime") or "host"
+    payload = {
+        "file": nginx_file,
+        "opId": op_id,
+        "action": action,
+        "runtime": runtime,
+        "serverName": snap.get("nginxServerName") or "",
+        "serverIndex": snap.get("nginxIndex"),
+        "locationPrefix": location_prefix,
+        "port": port,
+        "cert": snap.get("nginxCert") or "",
+        "key": snap.get("nginxKey") or "",
+        "listenMode": snap.get("nginxListenMode") or "public443",
+        "locationBlock": render_nginx_location_block(op_id, location_prefix, port),
+        "dedicated": render_dedicated_server(
+            op_id,
+            snap.get("nginxServerName") or "localhost",
+            snap.get("nginxCert") or "/dev/null",
+            snap.get("nginxKey") or "/dev/null",
+            location_prefix,
+            port,
+            snap.get("nginxListenMode") or "public443",
+        ) if action == "create_server" else "",
+    }
+    blob = base64.b64encode(json.dumps(payload).encode()).decode("ascii")
     backup_path = f"/root/rwx-cdn4g-backup-{op_id[:12]}-{_ts()}.conf"
     backup_b64 = base64.b64encode(backup_path.encode()).decode("ascii")
-
     script = rf"""set -eu
-python3 - {file_b64} {backup_b64} {block_b64} {op_id} <<'PYEOF'
-import base64, os, re, shutil, subprocess, sys
+python3 - {blob} {backup_b64} <<'PYEOF'
+import base64, json, os, re, shutil, subprocess, sys
 
-nginx_file = base64.b64decode(sys.argv[1]).decode("utf-8")
+payload = json.loads(base64.b64decode(sys.argv[1]).decode("utf-8"))
 backup_path = base64.b64decode(sys.argv[2]).decode("utf-8")
-block = base64.b64decode(sys.argv[3]).decode("utf-8")
-op_id = sys.argv[4]
+nginx_file = payload["file"]
+op_id = payload["opId"]
+action = payload["action"]
+runtime = payload["runtime"]
 
-orig = open(nginx_file, "r", encoding="utf-8").read()
-shutil.copy2(nginx_file, backup_path)
-os.chmod(backup_path, 0o600)
-
-marker = f"# BEGIN RWX-CDN4G {{op_id}}"
-if marker not in orig:
+def servers(text):
     idx = 0
-    n = len(orig)
-    inserted = None
+    n = len(text)
+    out = []
     while idx < n:
-        m = re.search(r"(?m)^\s*server\s*\{{", orig[idx:])
+        m = re.search(r"(?m)^\s*server\s*\{{", text[idx:])
         if not m:
             break
         brace_open = idx + m.end() - 1
@@ -430,9 +860,9 @@ if marker not in orig:
         pos = brace_open
         end = -1
         while pos < n:
-            ch = orig[pos]
+            ch = text[pos]
             if ch == "#":
-                nl = orig.find("\n", pos)
+                nl = text.find("\n", pos)
                 pos = n if nl == -1 else nl + 1
                 continue
             if ch == "{{":
@@ -445,70 +875,146 @@ if marker not in orig:
             pos += 1
         if end == -1:
             break
-        body = orig[brace_open + 1 : end]
-        if re.search(r"(?m)^\s*listen\s+[^;]*443\b[^;]*\bssl\b", body):
+        out.append((len(out), end, text[brace_open + 1:end]))
+        idx = end + 1
+    return out
+
+def names(body):
+    found = []
+    for m in re.finditer(r"(?m)^\s*server_name\s+([^;]+);", body):
+        found.extend(m.group(1).split())
+    return found
+
+created = False
+if action == "create_server" and not os.path.exists(nginx_file):
+    created = True
+    orig = ""
+else:
+    orig = open(nginx_file, "r", encoding="utf-8").read()
+if not created:
+    shutil.copy2(nginx_file, backup_path)
+    os.chmod(backup_path, 0o600)
+else:
+    open(backup_path, "w").close()
+    os.chmod(backup_path, 0o600)
+
+updated = orig
+if action == "create_server":
+    marker = "# BEGIN RWX-CDN4G-SERVER " + op_id
+    if marker not in orig:
+        updated = orig
+        if updated and not updated.endswith("\n"):
+            updated += "\n"
+        updated += payload["dedicated"]
+elif action == "add_location":
+    marker = "# BEGIN RWX-CDN4G " + op_id
+    if marker not in orig:
+        target_index = payload.get("serverIndex")
+        target_name = payload.get("serverName") or ""
+        inserted = None
+        for index, end, body in servers(orig):
+            if target_index is not None and index != target_index:
+                continue
+            if target_index is None and target_name and target_name not in names(body):
+                continue
             pref = orig[:end]
             if pref and not pref.endswith("\n"):
                 pref += "\n"
-            inserted = pref + block + orig[end:]
+            inserted = pref + payload["locationBlock"] + orig[end:]
             break
-        idx = end + 1
-    if inserted is None:
-        sys.exit(2)
+        if inserted is None:
+            sys.exit(2)
+        updated = inserted
+
+if updated != orig or created:
+    parent = os.path.dirname(nginx_file)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     with open(nginx_file, "w", encoding="utf-8") as f:
-        f.write(inserted)
+        f.write(updated)
 
-test_rc = subprocess.call(["nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-if test_rc != 0:
-    shutil.copy2(backup_path, nginx_file)
-    sys.exit(3)
+def test_and_reload():
+    if runtime == "docker":
+        test_rc = subprocess.call(["docker", "exec", "remnawave-nginx", "nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if test_rc != 0:
+            return 3
+        rel_rc = subprocess.call(["docker", "exec", "remnawave-nginx", "nginx", "-s", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return 0 if rel_rc == 0 else 4
+    test_rc = subprocess.call(["nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if test_rc != 0:
+        return 3
+    rel_rc = subprocess.call(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return 0 if rel_rc == 0 else 4
 
-rel_rc = subprocess.call(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-if rel_rc != 0:
-    shutil.copy2(backup_path, nginx_file)
-    subprocess.call(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    sys.exit(4)
-print(backup_path)
+rc = test_and_reload()
+if rc != 0:
+    if created:
+        try:
+            os.remove(nginx_file)
+        except OSError:
+            pass
+    else:
+        shutil.copy2(backup_path, nginx_file)
+    test_and_reload()
+    sys.exit(rc)
+print(backup_path if not created else backup_path + "|created")
 PYEOF
 """
-    return remote.run(script, timeout=30).splitlines()[-1].strip()
+    return remote.run(script, timeout=40).splitlines()[-1].strip()
 
 
-def _remote_remove_nginx(remote, nginx_file: str, op_id: str) -> None:
-    require(nginx_file.startswith("/etc/nginx/") and ".." not in nginx_file, "Недопустимый путь файла nginx.")
+def _remote_remove_nginx(remote, nginx_file: str, op_id: str, runtime: str = "host", action: str = "add_location") -> None:
+    _nginx_path_ok(nginx_file)
     require(ID.fullmatch(op_id), "Некорректный идентификатор операции.")
     file_b64 = base64.b64encode(nginx_file.encode()).decode("ascii")
+    runtime_b64 = base64.b64encode(runtime.encode()).decode("ascii")
     backup_path = f"/root/rwx-cdn4g-rm-backup-{op_id[:12]}-{_ts()}.conf"
     backup_b64 = base64.b64encode(backup_path.encode()).decode("ascii")
-
     script = rf"""set -eu
-python3 - {file_b64} {backup_b64} {op_id} <<'PYEOF'
+python3 - {file_b64} {backup_b64} {op_id} {runtime_b64} <<'PYEOF'
 import base64, os, re, shutil, subprocess, sys
 
 nginx_file = base64.b64decode(sys.argv[1]).decode("utf-8")
 backup_path = base64.b64decode(sys.argv[2]).decode("utf-8")
 op_id = sys.argv[3]
+runtime = base64.b64decode(sys.argv[4]).decode("utf-8")
 
 if not os.path.isfile(nginx_file):
     sys.exit(0)
 orig = open(nginx_file, "r", encoding="utf-8").read()
 pattern = re.compile(
-    rf"(?ms)^[ \t]*# BEGIN RWX-CDN4G {{re.escape(op_id)}}\n.*?^[ \t]*# END RWX-CDN4G {{re.escape(op_id)}}\n?"
+    rf"(?ms)^[ \t]*# BEGIN RWX-CDN4G(?:-SERVER)? {{re.escape(op_id)}}\n.*?^[ \t]*# END RWX-CDN4G(?:-SERVER)? {{re.escape(op_id)}}\n?"
 )
 updated = pattern.sub("", orig)
 if updated == orig:
     sys.exit(0)
 shutil.copy2(nginx_file, backup_path)
 os.chmod(backup_path, 0o600)
-with open(nginx_file, "w", encoding="utf-8") as f:
-    f.write(updated)
-if subprocess.call(["nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
-    shutil.copy2(backup_path, nginx_file)
+if updated.strip() == "" and os.path.basename(nginx_file) == "rwx-cdn-xhttp.conf":
+    os.remove(nginx_file)
+else:
+    with open(nginx_file, "w", encoding="utf-8") as f:
+        f.write(updated)
+
+def reload():
+    if runtime == "docker":
+        if subprocess.call(["docker", "exec", "remnawave-nginx", "nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+            return False
+        return subprocess.call(["docker", "exec", "remnawave-nginx", "nginx", "-s", "reload"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+    if subprocess.call(["nginx", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) != 0:
+        return False
+    return subprocess.call(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+if not reload():
+    if not os.path.exists(nginx_file):
+        shutil.copy2(backup_path, nginx_file)
+    else:
+        shutil.copy2(backup_path, nginx_file)
+    reload()
     sys.exit(3)
-subprocess.check_call(["systemctl", "reload", "nginx"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 PYEOF
 """
-    remote.run(script, timeout=30)
+    remote.run(script, timeout=40)
 
 
 def _xray_probe_config(
@@ -640,6 +1146,26 @@ def _snapshot(panel, spec: dict, *, remote_factory=b.Remote, dns_resolver=resolv
     node_ip = b.resolve_node_address(node.get("address"))
     remote = remote_factory(node_ip, node.get("address"))
     node_preflight = _remote_preflight(remote, spec["originPort"], spec["locationPrefix"])
+    choice = select_nginx_origin(
+        node_preflight,
+        str(node.get("address") or ""),
+        spec["locationPrefix"],
+        spec.get("nginxTarget") or "",
+    )
+    checks = []
+    for c in node_preflight.get("checks") or []:
+        if isinstance(c, dict):
+            checks.append({
+                "id": c.get("id"),
+                "ok": bool(c.get("ok")),
+                "detail": c.get("detail") or "",
+            })
+    owners = node_preflight.get("port443") or []
+    checks.append({
+        "id": "port443",
+        "ok": True,
+        "detail": ", ".join(f"{o.get('addr')} ({o.get('proc') or '?'})" for o in owners) or "слушатели 443 не найдены",
+    })
 
     return {
         "node": node,
@@ -649,10 +1175,19 @@ def _snapshot(panel, spec: dict, *, remote_factory=b.Remote, dns_resolver=resolv
         "tag": tag,
         "squads": selected_squads,
         "resolvedCdnIps": resolved_cdn_ips,
-        "nginxFile": node_preflight["nginxFile"],
-        "nginxServerName": node_preflight.get("nginxServerName") or "",
-        "nginxAction": node_preflight["nginxAction"],
-        "ufwStatus": node_preflight.get("ufwStatus", "unknown"),
+        "nginxFile": choice["nginxFile"],
+        "nginxServerName": choice.get("nginxServerName") or "",
+        "nginxAction": choice["nginxAction"],
+        "nginxRuntime": choice["nginxRuntime"],
+        "nginxChoice": choice["nginxChoice"],
+        "nginxReason": choice["nginxReason"],
+        "nginxListenMode": choice["nginxListenMode"],
+        "nginxCert": choice.get("nginxCert") or "",
+        "nginxKey": choice.get("nginxKey") or "",
+        "nginxIndex": choice.get("nginxIndex"),
+        "nginxCandidates": choice.get("nginxCandidates") or [],
+        "preflightChecks": checks,
+        "ufwStatus": "unknown",
         "profileDigest": b.digest(cfg),
     }
 
@@ -764,7 +1299,13 @@ def _undo_items(panel, journal_data: dict, *, remote_factory=b.Remote) -> list[s
                         panel.request("PATCH", "config-profiles", {"uuid": prof["uuid"], "config": cfg})
             elif kind == "nginx_location":
                 rem = remote_factory(item["nodeIp"], item.get("nodeAddress"))
-                _remote_remove_nginx(rem, item["nginxFile"], item["opId"])
+                _remote_remove_nginx(
+                    rem,
+                    item["nginxFile"],
+                    item["opId"],
+                    item.get("nginxRuntime") or "host",
+                    item.get("nginxAction") or "add_location",
+                )
         except Exception as exc:
             errors.append(f"{kind}: {exc}")
     return errors
@@ -829,6 +1370,21 @@ def catalog(panel, directory: Path) -> dict:
     }
 
 
+
+def _nginx_plan_line(snap: dict, spec: dict) -> str:
+    where = snap["nginxFile"]
+    runtime = "контейнер remnawave-nginx" if snap.get("nginxRuntime") == "docker" else "host nginx"
+    name = snap.get("nginxServerName") or ""
+    reason = snap.get("nginxReason") or ""
+    if snap["nginxAction"] == "reuse_existing":
+        action = f"location {spec['locationPrefix']} уже настроен"
+    elif snap["nginxAction"] == "create_server":
+        action = f"будет создан отдельный server-блок с location {spec['locationPrefix']} → 127.0.0.1:{spec['originPort']}"
+    else:
+        action = f"будет добавлен location {spec['locationPrefix']} → 127.0.0.1:{spec['originPort']}"
+    return f"Nginx ({runtime}): {action} в {where}, server_name {name or '—'} ({reason})."
+
+
 def plan(panel, payload: dict, directory: Path, *, remote_factory=b.Remote, dns_resolver=resolve_cdn_domain) -> dict:
     require(not _pending_ops(directory), "Есть незавершённая операция CDN xHTTP. Сначала выполните откат (recover).")
     spec = validate_spec(payload)
@@ -852,13 +1408,20 @@ def plan(panel, payload: dict, directory: Path, *, remote_factory=b.Remote, dns_
         f"Нода «{snap['node'].get('name', '')}» ({snap['nodeIp']}) на связи, SSH-ключ подтверждён.",
         f"Профиль «{snap['profile'].get('name', '')}» активен на ноде; тег {snap['tag']} и порт {spec['originPort']} свободны.",
         f"CDN-домен {spec['cdnDomain']} резолвится в DNS ({', '.join(snap['resolvedCdnIps'][:3])}).",
-        (
-            f"Nginx на ноде: location {spec['locationPrefix']} → 127.0.0.1:{spec['originPort']} уже настроен ({snap['nginxFile']})."
-            if snap["nginxAction"] == "reuse_existing"
-            else f"Nginx на ноде: будет добавлен location {spec['locationPrefix']} → 127.0.0.1:{spec['originPort']} в {snap['nginxFile']} (с бэкапом и nginx -t)."
-        ),
+        _nginx_plan_line(snap, spec),
         f"Выбранные сквады: {', '.join(s.get('name', s['uuid']) for s in snap['squads'])}.",
     ]
+    for c in snap.get("preflightChecks") or []:
+        mark = "ok" if c.get("ok") else "ошибка"
+        checks.append(f"Предпроверка {c.get('id')}: {mark} — {c.get('detail')}")
+    if snap.get("nginxCandidates"):
+        listed = "; ".join(
+            f"{c.get('file')} [{', '.join(c.get('serverNames') or []) or 'без server_name'}]"
+            for c in snap["nginxCandidates"]
+        )
+        checks.append("Кандидаты nginx origin: " + listed)
+    else:
+        checks.append("Кандидаты nginx origin: нет подходящего существующего сайта, будет создан отдельный server-блок.")
     return {
         "planId": plan_id,
         "expiresAt": expires,
@@ -879,6 +1442,12 @@ def plan(panel, payload: dict, directory: Path, *, remote_factory=b.Remote, dns_
             "locationPrefix": spec["locationPrefix"],
             "nginxFile": snap["nginxFile"],
             "nginxAction": snap["nginxAction"],
+            "nginxRuntime": snap.get("nginxRuntime"),
+            "nginxServerName": snap.get("nginxServerName"),
+            "nginxChoice": snap.get("nginxChoice"),
+            "nginxReason": snap.get("nginxReason"),
+            "nginxCandidates": snap.get("nginxCandidates") or [],
+            "preflightChecks": snap.get("preflightChecks") or [],
             "squads": [{"uuid": s["uuid"], "name": s.get("name", "")} for s in snap["squads"]],
         },
     }
@@ -970,19 +1539,21 @@ def apply(
             {"activeConfigProfileUuid": spec["profileUuid"], "activeInbounds": new_active},
         )
 
-        if snap["nginxAction"] == "add_location":
+        if snap["nginxAction"] in ("add_location", "create_server"):
             journal_data["undo"].append(
                 {
                     "kind": "nginx_location",
                     "nodeIp": snap["nodeIp"],
                     "nodeAddress": snap["node"].get("address", ""),
                     "nginxFile": snap["nginxFile"],
+                    "nginxRuntime": snap.get("nginxRuntime") or "host",
+                    "nginxAction": snap["nginxAction"],
                     "opId": op_id,
                 }
             )
             b.write_state(journal_path, journal_data)
             nginx_backup = _remote_apply_nginx(
-                remote, snap["nginxFile"], op_id, spec["locationPrefix"], spec["originPort"]
+                remote, snap, op_id, spec["locationPrefix"], spec["originPort"]
             )
             journal_data["nginxBackup"] = nginx_backup
             b.write_state(journal_path, journal_data)
@@ -1075,7 +1646,7 @@ def apply(
             cdn_probe_ok = False
             verification_warning = (
                 "Origin на ноде проверен и работает, но сквозная проверка через CDN-домен не подтверждена "
-                "(убедитесь, что ресурс настроен в консоли MWS CDN и origin доступен для узлов CDN)."
+                "(убедитесь, что CDN-ресурс настроен у вашего CDN-провайдера и origin доступен для узлов CDN)."
             )
 
         verification_status = "verified" if cdn_probe_ok else "origin_ok_cdn_unconfirmed"
@@ -1164,8 +1735,8 @@ def remove_plan(panel, payload: dict, directory: Path) -> dict:
         items.append(f"Удалить хост «{data.get('remark', '')}»")
     items.append(f"Отвязать инбаунд {data.get('tag', '')} от сквадов и ноды «{data.get('nodeName', '')}»")
     items.append(f"Удалить инбаунд {data.get('tag', '')} из профиля")
-    if data.get("nginxAction") == "add_location":
-        items.append(f"Удалить блок location из {data.get('nginxFile', '')} на ноде и перезагрузить nginx")
+    if data.get("nginxAction") in ("add_location", "create_server"):
+        items.append(f"Удалить блок CDN xHTTP из {data.get('nginxFile', '')} на ноде и перезагрузить nginx")
 
     plan_id = secrets.token_hex(16)
     expires = _now() + PLAN_TTL
