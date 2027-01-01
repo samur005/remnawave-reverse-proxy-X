@@ -1,4 +1,4 @@
-"""4G CDN (MWS CDN) VLESS XHTTP inbound -> nginx origin -> host -> squad -> subscription.
+"""CDN xHTTP (MWS CDN) VLESS XHTTP inbound -> nginx origin -> host -> squad -> subscription.
 
 Automates the full lifecycle on an enrolled node and panel:
   plan (preflight) -> apply (DB backup, profile inbound, node activeInbounds,
@@ -830,7 +830,7 @@ def catalog(panel, directory: Path) -> dict:
 
 
 def plan(panel, payload: dict, directory: Path, *, remote_factory=b.Remote, dns_resolver=resolve_cdn_domain) -> dict:
-    require(not _pending_ops(directory), "Есть незавершённая операция 4G CDN. Сначала выполните откат (recover).")
+    require(not _pending_ops(directory), "Есть незавершённая операция CDN xHTTP. Сначала выполните откат (recover).")
     spec = validate_spec(payload)
     snap = _snapshot(panel, spec, remote_factory=remote_factory, dns_resolver=dns_resolver)
     plan_id = secrets.token_hex(16)
@@ -895,7 +895,7 @@ def apply(
     probe_runner=None,
     origin_waiter=None,
 ) -> dict:
-    require(not _pending_ops(directory), "Есть незавершённая операция 4G CDN. Сначала выполните откат (recover).")
+    require(not _pending_ops(directory), "Есть незавершённая операция CDN xHTTP. Сначала выполните откат (recover).")
     plan_id = payload.get("planId") if isinstance(payload, dict) else None
     require(isinstance(plan_id, str) and ID.fullmatch(plan_id), "Некорректный идентификатор плана.")
     plan_path = directory / f"plan-{plan_id}.json"
@@ -1038,7 +1038,7 @@ def apply(
                 "status": "ACTIVE",
                 "expireAt": expire_iso,
                 "activeInternalSquads": [spec["squadUuids"][0]],
-                "description": f"RWX 4G CDN probe {op_id[:12]}",
+                "description": f"RWX CDN xHTTP probe {op_id[:12]}",
             },
         )
         vless_uuid = b.uid(probe_user["vlessUuid"])
@@ -1118,7 +1118,7 @@ def apply(
             ) from None
         if isinstance(exc, BridgeError):
             raise
-        raise BridgeError("Ошибка применения 4G CDN; все изменения откачены.") from None
+        raise BridgeError("Ошибка применения CDN xHTTP; все изменения откачены.") from None
     finally:
         _cleanup_probe_user(panel, probe_username)
 
@@ -1157,7 +1157,7 @@ def remove_plan(panel, payload: dict, directory: Path) -> dict:
     raw = b.read_private(journal_path)
     require(raw is not None, "Журнал операции не найден.")
     data = json.loads(raw)
-    require(data.get("status") == "completed", "Можно удалить только завершённую операцию 4G CDN.")
+    require(data.get("status") == "completed", "Можно удалить только завершённую операцию CDN xHTTP.")
 
     items = []
     if data.get("hostUuid") and panel.host(data["hostUuid"]) is not None:
@@ -1214,7 +1214,7 @@ def remove_apply(
         ops_backup_checker.dispatch("backup.create", {})
 
     errors = _undo_items(panel, data, remote_factory=remote_factory)
-    require(not errors, "Не удалось полностью удалить 4G CDN: " + "; ".join(errors[:3]))
+    require(not errors, "Не удалось полностью удалить CDN xHTTP: " + "; ".join(errors[:3]))
 
     data["status"] = "removed"
     data["removedAt"] = _now()

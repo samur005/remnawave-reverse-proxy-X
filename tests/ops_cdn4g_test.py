@@ -1,4 +1,4 @@
-"""Unit & lab tests for ops_cdn4g (4G CDN MWS inbound template)."""
+"""Unit & lab tests for ops_cdn4g (CDN xHTTP MWS inbound template)."""
 from __future__ import annotations
 
 import copy

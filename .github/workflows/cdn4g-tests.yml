@@ -1,4 +1,4 @@
-name: 4G CDN inbound template tests
+name: CDN xHTTP inbound template tests
 on:
   pull_request:
     paths:
