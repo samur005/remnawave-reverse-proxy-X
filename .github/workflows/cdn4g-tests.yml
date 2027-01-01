@@ -1,0 +1,32 @@
+name: 4G CDN inbound template tests
+on:
+  pull_request:
+    paths:
+      - 'src/modules/ops_cdn4g.py'
+      - 'src/modules/ops_daemon.py'
+      - 'src/modules/ops-install.sh'
+      - 'tests/ops_cdn4g_test.py'
+      - '.github/workflows/cdn4g-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'src/modules/ops_cdn4g.py'
+      - 'src/modules/ops_daemon.py'
+      - 'src/modules/ops-install.sh'
+      - 'tests/ops_cdn4g_test.py'
+      - '.github/workflows/cdn4g-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Syntax check & unit tests
+        run: |
+          python3 -B -m py_compile src/modules/ops_cdn4g.py src/modules/ops_daemon.py
+          python3 -B -m unittest tests/ops_cdn4g_test.py tests/ops_daemon_test.py
