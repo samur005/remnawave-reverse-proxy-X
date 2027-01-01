@@ -1653,6 +1653,31 @@ def _managed_ops(directory: Path) -> list[dict]:
     return rows
 
 
+def _set_node_assignment(panel, node_uuid: str, profile_uuid: str, inbound_uuids) -> None:
+    """Save active inbounds and verify them independently of the panel's ordering."""
+    expected = sorted(b.ids(list(inbound_uuids)))
+    panel.request(
+        "POST",
+        "nodes/bulk-actions/profile-modification",
+        {
+            "uuids": [b.uid(node_uuid)],
+            "configProfile": {
+                "activeConfigProfileUuid": profile_uuid,
+                "activeInbounds": expected,
+            },
+        },
+    )
+    node = panel.node(node_uuid)
+    require(node is not None, "Панель не сохранила назначение inbound.")
+    actual = b.assignment(node)
+    raw = node["configProfile"]["activeInbounds"]
+    actual_ids = sorted(b.uid(r if isinstance(r, str) else r["uuid"]) for r in raw)
+    require(
+        actual["activeConfigProfileUuid"] == b.uid(profile_uuid) and actual_ids == expected,
+        "Панель не сохранила назначение inbound.",
+    )
+
+
 def _undo_items(panel, journal_data: dict, *, remote_factory=b.Remote) -> list[str]:
     errors: list[str] = []
     undo = list(reversed(journal_data.get("undo", [])))
@@ -1681,15 +1706,8 @@ def _undo_items(panel, journal_data: dict, *, remote_factory=b.Remote) -> list[s
                         cur["activeConfigProfileUuid"] == item["profileUuid"]
                         and item["inboundUuid"] in cur["activeInbounds"]
                     ):
-                        new_active = [x for x in cur["activeInbounds"] if x != item["inboundUuid"]]
-                        b.set_assignment(
-                            panel,
-                            item["nodeUuid"],
-                            {
-                                "activeConfigProfileUuid": item["profileUuid"],
-                                "activeInbounds": new_active,
-                            },
-                        )
+                        new_active = sorted(x for x in cur["activeInbounds"] if x != item["inboundUuid"])
+                        _set_node_assignment(panel, item["nodeUuid"], item["profileUuid"], new_active)
             elif kind == "profile_inbound":
                 prof = panel.profile(item["profileUuid"])
                 if prof:
@@ -2106,14 +2124,7 @@ def apply(
             require(node_obj is not None, f"Нода {n['name']} не найдена.")
             assign = b.assignment(node_obj)
             if new_inb_uuid not in assign["activeInbounds"]:
-                b.set_assignment(
-                    panel,
-                    n["uuid"],
-                    {
-                        "activeConfigProfileUuid": spec["profileUuid"],
-                        "activeInbounds": assign["activeInbounds"] + [new_inb_uuid],
-                    },
-                )
+                # Journal first so rollback also covers a failure after the panel saved the change.
                 journal_data["undo"].append(
                     {
                         "kind": "node_assignment",
@@ -2123,6 +2134,12 @@ def apply(
                     }
                 )
                 b.write_state(journal_path, journal_data)
+                _set_node_assignment(
+                    panel,
+                    n["uuid"],
+                    spec["profileUuid"],
+                    sorted(assign["activeInbounds"] + [new_inb_uuid]),
+                )
 
             rem = remote_factory(n["ip"], n["address"])
 

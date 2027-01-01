@@ -510,5 +510,138 @@ class InboundTemplateTests(unittest.TestCase):
             self.assertEqual(m.dispatch("inboundtemplate.status", {}, directory=td)["pendingOperations"], [])
 
 
+    def test_sorted_panel_assignments_all_13_templates_apply_rollback_remove(self):
+        existing = [
+            ("88888888-8888-4888-8888-888888888888", "existing-one", 31001),
+            ("ffffffff-ffff-4fff-8fff-ffffffffffff", "existing-two", 31002),
+        ]
+        new_uuid = "00000000-0000-4000-8000-000000000001"
+        self.assertTrue(all(new_uuid < item[0] for item in existing))
+
+        class SortedPanel(FakePanel):
+            def __init__(self, drop_assignment=False):
+                super().__init__()
+                self.drop_assignment = drop_assignment
+                self.writes = []
+                prof = self._profiles[PROFILE_UUID]
+                for u, tag, port in existing:
+                    prof["config"]["inbounds"].append(
+                        {"tag": tag, "listen": "0.0.0.0", "port": port, "protocol": "vless", "settings": {"clients": []}}
+                    )
+                    prof["inbounds"].append({"uuid": u, "tag": tag})
+                self._nodes[NODE_UUID]["configProfile"]["activeInbounds"] = [
+                    {"uuid": u} for u, _, _ in reversed(existing)
+                ]
+
+            def request(self, method, path, body=None, missing=False):
+                if method == "PATCH" and path == "config-profiles":
+                    with mock.patch.object(uuid, "uuid4", return_value=uuid.UUID(new_uuid)):
+                        return super().request(method, path, body, missing=missing)
+                if method == "POST" and path == "nodes/bulk-actions/profile-modification":
+                    self.writes.append(copy.deepcopy(body["configProfile"]))
+                    if self.drop_assignment:
+                        return {"ok": True}
+                    for nu in body["uuids"]:
+                        cp = copy.deepcopy(body["configProfile"])
+                        # The panel returns assignment objects, not necessarily in request order.
+                        cp["activeInbounds"] = [{"uuid": u} for u in reversed(sorted(cp["activeInbounds"]))]
+                        self._nodes[nu]["configProfile"] = cp
+                    return {"ok": True}
+                return super().request(method, path, body, missing=missing)
+
+        for idx, tid in enumerate(m.TEMPLATES.keys()):
+            for mode in ("success", "probe_failure", "not_saved"):
+                with self.subTest(template=tid, mode=mode), tempfile.TemporaryDirectory() as td:
+                    panel = SortedPanel(drop_assignment=(mode == "not_saved"))
+                    tpl = m.TEMPLATES[tid]
+                    before_cfg = copy.deepcopy(panel.profile(PROFILE_UUID)["config"])
+                    before_ids = sorted(u for u, _, _ in existing)
+
+                    def preflight(rem, spec, loc):
+                        return {
+                            "egressIp": NODE_IP,
+                            "ufwStatus": "inactive",
+                            "ufwRulesNeeded": [],
+                            "nginxFile": "/etc/nginx/sites-enabled/default" if tpl["requiresNginx"] else None,
+                            "nginxServerName": "node.example.com" if tpl["requiresNginx"] else "",
+                            "nginxAction": "add_location" if tpl["requiresNginx"] else "none",
+                            "certValid": True if tpl["requiresCert"] else None,
+                            "certNotAfter": "",
+                            "realityReachable": True,
+                            "generatedRealityPrivateKey": "",
+                            "hasSingBox": True,
+                        }
+
+                    def probe(rem, entry, expected_ip):
+                        if mode == "probe_failure":
+                            raise b.BridgeError("probe timeout")
+                        return expected_ip
+
+                    backup = lambda: {"status": "ok", "pgRestoreList": True}
+                    with mock.patch.object(b, "enrolled_targets", return_value=[{"ip": NODE_IP}]), \
+                         mock.patch.object(b, "wait_probe", side_effect=lambda fn, msg, attempts=4: fn()):
+                        planned = m.dispatch(
+                            "inboundtemplate.plan", _sample_payload(tid, port=23000 + idx),
+                            directory=td, panel_factory=lambda: panel,
+                            remote_factory=FakeRemote, preflight_runner=preflight,
+                        )
+                        kwargs = dict(
+                            directory=td, panel_factory=lambda: panel, remote_factory=FakeRemote,
+                            preflight_runner=preflight, backup_create=backup, probe_runner=probe,
+                            nginx_applier=lambda *args: "/root/bk.conf", ufw_opener=lambda *args: None,
+                        )
+                        if mode == "success":
+                            applied = m.dispatch("inboundtemplate.apply", {"planId": planned["planId"]}, **kwargs)
+                            self.assertEqual(applied["status"], "completed")
+                            self.assertEqual(applied["inboundUuid"], new_uuid)
+                            self.assertEqual(panel.writes[0]["activeInbounds"], sorted(before_ids + [new_uuid]))
+                            self.assertEqual(
+                                b.assignment(panel.node(NODE_UUID))["activeInbounds"],
+                                sorted(before_ids + [new_uuid]),
+                            )
+                            removal = m.dispatch(
+                                "inboundtemplate.remove.plan", {"operationId": applied["operationId"]},
+                                directory=td, panel_factory=lambda: panel,
+                            )
+                            removed = m.dispatch(
+                                "inboundtemplate.remove.apply", {"planId": removal["planId"]},
+                                directory=td, panel_factory=lambda: panel,
+                                remote_factory=FakeRemote, backup_create=backup,
+                            )
+                            self.assertEqual(removed["status"], "removed")
+                            self.assertEqual(panel.writes[-1]["activeInbounds"], before_ids)
+                        else:
+                            with mock.patch.object(m, "_remote_remove_nginx", return_value=None):
+                                with self.assertRaises(b.BridgeError):
+                                    m.dispatch("inboundtemplate.apply", {"planId": planned["planId"]}, **kwargs)
+
+                    self.assertEqual(panel.profile(PROFILE_UUID)["config"], before_cfg)
+                    self.assertEqual(b.assignment(panel.node(NODE_UUID))["activeInbounds"], before_ids)
+                    self.assertEqual(panel.hosts(), [])
+                    self.assertEqual(panel.squad(SQUAD_UUID)["inbounds"], [])
+                    self.assertEqual(m.dispatch("inboundtemplate.status", {}, directory=td)["pendingOperations"], [])
+
+    def test_assignment_verification_is_order_independent_but_rejects_real_mismatch(self):
+        a = "00000000-0000-4000-8000-000000000001"
+        c = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+        panel = FakePanel()
+        m._set_node_assignment(panel, NODE_UUID, PROFILE_UUID, [c, a])
+        self.assertEqual(b.assignment(panel.node(NODE_UUID))["activeInbounds"], [a, c])
+
+        for saved_profile, saved in (
+            (PROFILE_UUID, [a]),
+            (PROFILE_UUID, [a, c, NODE_UUID]),
+            (PROFILE_UUID, [a, c, c]),
+            ("99999999-9999-4999-8999-999999999999", [a, c]),
+        ):
+            with self.subTest(profile=saved_profile, saved=saved):
+                panel._nodes[NODE_UUID]["configProfile"] = {
+                    "activeConfigProfileUuid": saved_profile, "activeInbounds": saved,
+                }
+                with mock.patch.object(panel, "request", return_value={"ok": True}):
+                    with self.assertRaises(b.BridgeError):
+                        m._set_node_assignment(panel, NODE_UUID, PROFILE_UUID, [a, c])
+
+
 if __name__ == "__main__":
     unittest.main()
