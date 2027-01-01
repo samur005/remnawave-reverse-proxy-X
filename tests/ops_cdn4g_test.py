@@ -21,6 +21,14 @@ SQUAD1_UUID = str(uuid.UUID("85d0d66c-4976-4cd9-b308-9387c2d73b38"))
 SQUAD2_UUID = str(uuid.UUID("bab60c57-a85e-406a-9b1f-29c38b57fac3"))
 
 
+DOCKER_ORIGIN = '''server {
+    listen unix:/dev/shm/nginx.sock ssl proxy_protocol;
+    server_name fin.antibs.fun;
+    ssl_certificate /etc/nginx/ssl/fin.antibs.fun/fullchain.pem;
+    ssl_certificate_key /etc/nginx/ssl/fin.antibs.fun/privkey.pem;
+}
+'''
+
 SAMPLE_NGINX = """server {
     listen unix:/dev/shm/nginx.sock ssl proxy_protocol;
     listen 443 ssl;
@@ -171,21 +179,34 @@ class FakeRemote:
         self.nginx_removed = False
 
     def run(self, script, timeout=25):
-        if "ufw_status" in script:
+        if "cdn4gInventory" in script:
+            text = SAMPLE_NGINX
+            if self.nginx_action == "reuse_existing":
+                text = text.replace("root /var/www/html;", "location /static/media/live/ { proxy_pass http://127.0.0.1:2053; }")
             return json.dumps(
                 {
-                    "nginxFile": "/etc/nginx/sites-enabled/fin.conf",
-                    "nginxServerName": "fin.antibs.fun",
-                    "nginxAction": self.nginx_action,
-                    "ufwStatus": "inactive",
+                    "inventory": "cdn4gInventory",
+                    "checks": [
+                        {"id": "root", "ok": True, "detail": "root"},
+                        {"id": "nginx", "ok": True, "detail": "host nginx"},
+                        {"id": "originPort", "ok": True, "detail": "free"},
+                    ],
+                    "hostNginx": True,
+                    "dockerNginx": False,
+                    "dockerMounts": [],
+                    "port443": [{"addr": "0.0.0.0:443", "proc": "nginx"}],
+                    "files": [
+                        {"path": "/etc/nginx/sites-enabled/fin.conf", "runtime": "host", "text": text},
+                        {"path": "/opt/remnanode/nginx.conf", "runtime": "docker", "text": DOCKER_ORIGIN},
+                    ],
                 }
             )
-        if "inserted = pref + block" in script:
+        if "locationBlock" in script or "inserted = pref + block" in script:
             if self.fail_nginx_apply:
                 raise m.BridgeError("Удалённая проверка не прошла: nginx -t failed.")
             self.nginx_applied = True
             return "/root/rwx-cdn4g-backup-test.conf"
-        if "updated = pattern.sub" in script:
+        if "BEGIN RWX-CDN4G(?:-SERVER)?" in script or "updated = pattern.sub" in script:
             self.nginx_removed = True
             return ""
         return ""
@@ -433,3 +454,154 @@ class OpsCdn4gTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+PL_HOST_SSH = """server {
+    listen 80;
+    server_name ssh-servers.antibs.fun;
+}
+server {
+    listen 443 ssl;
+    server_name ssh-servers.antibs.fun;
+    ssl_certificate /etc/letsencrypt/live/ssh-servers.antibs.fun/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/ssh-servers.antibs.fun/privkey.pem;
+    location / { proxy_pass http://127.0.0.1:8787; }
+}
+"""
+
+PL_HOST_APP = """server {
+    server_name app.antibs.fun;
+    listen 443 ssl;
+    ssl_certificate /etc/letsencrypt/live/app.antibs.fun/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/app.antibs.fun/privkey.pem;
+}
+"""
+
+PL_DOCKER = """server {
+    server_name p.antibs.fun;
+    listen unix:/dev/shm/nginx.sock ssl proxy_protocol;
+    ssl_certificate "/etc/nginx/ssl/p.antibs.fun/fullchain.pem";
+    ssl_certificate_key "/etc/nginx/ssl/p.antibs.fun/privkey.pem";
+}
+"""
+
+EE_DOCKER = """server {
+    server_name est.antibs.fun;
+    listen unix:/dev/shm/nginx.sock ssl proxy_protocol;
+    ssl_certificate "/etc/nginx/ssl/est.antibs.fun/fullchain.pem";
+    ssl_certificate_key "/etc/nginx/ssl/est.antibs.fun/privkey.pem";
+}
+server {
+    listen unix:/dev/shm/nginx.sock ssl proxy_protocol default_server;
+    server_name _;
+    ssl_reject_handshake on;
+    return 444;
+}
+"""
+
+
+class NginxSelectionTest(unittest.TestCase):
+    def test_pl_does_not_pick_ssh_web_terminal(self):
+        inv = {
+            "files": [
+                {"path": "/etc/nginx/conf.d/ssh-web-terminal-native.conf", "runtime": "host", "text": PL_HOST_SSH},
+                {"path": "/etc/nginx/sites-enabled/antibs", "runtime": "host", "text": PL_HOST_APP},
+                {"path": "/opt/remnanode/nginx.conf", "runtime": "docker", "text": PL_DOCKER},
+            ],
+            "port443": [
+                {"addr": "0.0.0.0:443", "proc": "nginx"},
+                {"addr": "[2a12:bec4:1c90:ae::2]:443", "proc": "rw-core"},
+            ],
+            "dockerNginx": True,
+            "dockerMounts": [
+                {"source": "/etc/letsencrypt/live/p.antibs.fun/fullchain.pem", "destination": "/etc/nginx/ssl/p.antibs.fun/fullchain.pem"},
+                {"source": "/etc/letsencrypt/live/p.antibs.fun/privkey.pem", "destination": "/etc/nginx/ssl/p.antibs.fun/privkey.pem"},
+            ],
+        }
+        choice = m.select_nginx_origin(inv, "150.241.93.97", "/static/media/live/")
+        self.assertEqual(choice["nginxAction"], "create_server")
+        self.assertEqual(choice["nginxFile"], "/etc/nginx/conf.d/rwx-cdn-xhttp.conf")
+        self.assertNotIn("ssh-web-terminal", choice["nginxFile"])
+        self.assertEqual(choice["nginxServerName"], "p.antibs.fun")
+        self.assertEqual(choice["nginxCert"], "/etc/letsencrypt/live/p.antibs.fun/fullchain.pem")
+        files = {c["file"] for c in choice["nginxCandidates"]}
+        self.assertIn("/etc/nginx/conf.d/ssh-web-terminal-native.conf", files)
+
+    def test_ee_uses_docker_remnawave_origin(self):
+        inv = {
+            "files": [{"path": "/opt/remnanode/nginx.conf", "runtime": "docker", "text": EE_DOCKER}],
+            "port443": [{"addr": "*:443", "proc": "rw-core"}],
+            "dockerNginx": True,
+            "dockerMounts": [],
+        }
+        choice = m.select_nginx_origin(inv, "est.antibs.fun", "/static/media/live/")
+        self.assertEqual(choice["nginxRuntime"], "docker")
+        self.assertEqual(choice["nginxFile"], "/opt/remnanode/nginx.conf")
+        self.assertEqual(choice["nginxServerName"], "est.antibs.fun")
+        self.assertEqual(choice["nginxAction"], "add_location")
+        self.assertEqual(choice["nginxIndex"], 0)
+
+    def test_existing_live_location_wins(self):
+        text = SAMPLE_NGINX.replace(
+            "root /var/www/html;",
+            "location /static/media/live/ { proxy_pass http://127.0.0.1:2053; }",
+        )
+        inv = {
+            "files": [
+                {"path": "/etc/nginx/conf.d/ssh-web-terminal-native.conf", "runtime": "host", "text": PL_HOST_SSH},
+                {"path": "/etc/nginx/sites-enabled/fin.conf", "runtime": "host", "text": text},
+            ],
+            "port443": [{"addr": "0.0.0.0:443", "proc": "nginx"}],
+            "dockerNginx": False,
+        }
+        choice = m.select_nginx_origin(inv, "fin.antibs.fun", "/static/media/live/")
+        self.assertEqual(choice["nginxFile"], "/etc/nginx/sites-enabled/fin.conf")
+        self.assertEqual(choice["nginxAction"], "reuse_existing")
+
+    def test_user_can_choose_candidate(self):
+        inv = {
+            "files": [
+                {"path": "/etc/nginx/conf.d/ssh-web-terminal-native.conf", "runtime": "host", "text": PL_HOST_SSH},
+                {"path": "/opt/remnanode/nginx.conf", "runtime": "docker", "text": PL_DOCKER},
+            ],
+            "port443": [{"addr": "0.0.0.0:443", "proc": "nginx"}],
+            "dockerNginx": True,
+            "dockerMounts": [],
+        }
+        auto = m.select_nginx_origin(inv, "150.241.93.97", "/static/media/live/")
+        target = auto["nginxCandidates"][0]["id"]
+        chosen = m.select_nginx_origin(inv, "150.241.93.97", "/static/media/live/", target)
+        self.assertEqual(chosen["nginxChoice"], target)
+        self.assertEqual(chosen["nginxReason"], "выбран пользователем")
+
+    def test_inject_targets_named_server_not_first_443(self):
+        text = PL_HOST_SSH + """
+server {
+    listen 443 ssl;
+    server_name p.antibs.fun;
+    ssl_certificate /etc/letsencrypt/live/p.antibs.fun/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/p.antibs.fun/privkey.pem;
+}
+"""
+        op = "a" * 32
+        out = m.inject_nginx_location_into_server(text, op, "/static/media/live/", 2053, "p.antibs.fun")
+        ssh_pos = out.index("ssh-servers.antibs.fun")
+        live_pos = out.index("BEGIN RWX-CDN4G")
+        p_pos = out.index("server_name p.antibs.fun")
+        self.assertGreater(live_pos, p_pos)
+        self.assertGreater(p_pos, ssh_pos)
+
+    def test_preflight_reports_missing_nginx_specifically(self):
+        class R:
+            def run(self, script, timeout=25):
+                return json.dumps({
+                    "inventory": "cdn4gInventory",
+                    "checks": [{"id": "nginx", "ok": False, "detail": "нет рабочего nginx: на хосте nginx не установлен"}],
+                    "files": [],
+                    "port443": [],
+                })
+        with self.assertRaises(m.BridgeError) as ctx:
+            m._remote_preflight(R(), 2053, "/static/media/live/")
+        self.assertIn("nginx", str(ctx.exception))
+        self.assertIn("не установлен", str(ctx.exception))
+        self.assertNotIn("Host operation failed", str(ctx.exception))

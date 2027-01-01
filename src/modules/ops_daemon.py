@@ -303,8 +303,13 @@ class Ops:
                 update={"state":"succeeded","result":result}
             except ValueError:
                 update={"state":"failed","error":"Invalid request or unsupported configuration"}
-            except Exception:
-                update={"state":"failed","error":"Host operation failed"}
+            except Exception as exc:
+                # CDN xHTTP preflight raises BridgeError with a fixed, safe reason.
+                if type(exc).__name__ == "BridgeError" and str(exc).strip():
+                    msg = " ".join(str(exc).split())[:400]
+                    update={"state":"failed","error":msg}
+                else:
+                    update={"state":"failed","error":"Host operation failed"}
             with self.lock:
                 self.jobs[ident].update(update)
         finally:
