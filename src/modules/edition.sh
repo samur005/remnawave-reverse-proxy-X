@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="eceb92b8cef6f6f6097b3824211fa737ac255215"
+RWX_MAINTENANCE_COMMIT="e2b41e1d198db56d3405e02cad5051f3e37cec2c"
 
 # Pinned WARP Native release artifacts (used by panel-driven ops_warp_remote.py)
 RWX_WARP_UPSTREAM_VERSION="3.0"
@@ -64,7 +64,7 @@ rwx_install_verified_maintenance() (
     trap 'rm -rf -- "$work"' EXIT
     cat > "$work/SHA256SUMS" <<'RWX_MANIFEST'
 815c629c02a1e8a7b31e2b4438df7df477a70e0dcd421e1f1dd9cfe6b83723c5  ops-install.sh
-4e557babc74fb540f25eaef1bc7f0206c6293939bf481ba5c51d58cdc27bde95  ops_daemon.py
+8b64e9f8105efdd8cdb31a7fe5ccec907e5a3e17f9e70c6a7aa61832cb6a29c9  ops_daemon.py
 5ea9db6af4af13a347ceb5c9f093f5743d7867d8af079b45e767e257cad0c629  ops_components.py
 0d464a83ebea79a2127b9b89867bac6e733b2bae3c254342a26e1eed83f93464  ops_backup_checker.py
 ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
@@ -74,7 +74,7 @@ ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
 3f9ec47bc5ffe2528c9c584161aa7e658fe2f772a837144a5da8818885f04e7d  ops_node_install.py
 7639e10ca2ebba313f6e111fe6da633f8ebebc5f4060bbd0bca49869fac5ac25  ops_warp.py
 feddd19d77177ee97fc66a2b06901a09abe8461d7158c2d04bd3545156050017  ops_warp_remote.py
-16aae8c8f54e3ab8d919bdd6b6dd5a716774f7dcb8e40276ccce6bb462daa85b  ops_cdn4g.py
+0bbacd96f75f0691316eef666b4125b47bdd260c08ed2338e185965fc7d3b7ce  ops_cdn4g.py
 5c2d212066b611fb430b1a4641e593b03d2443d451e48e2244ab9d6992d86e6a  ops_subscription_rules.py
 aaddb98d034753cd59631680b9dcd8def5f6cc70b7c086a304f7f7320e8ec9ea  ops_subscription_presets.py
 d65713efe85e135ca8e0a314aa70e0e4bef162451e6ab6eb046d9bfdd44adf8f  ops_subscription_page.py
