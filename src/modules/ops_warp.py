@@ -82,7 +82,7 @@ def ssh_helper(remote, action, **payload):
     # Both quoted strings are base64, code is local root-owned installed module.
     # No server-provided shell commands or arbitrary paths are accepted.
     command=f"set -eu\nprintf '%s' {shlex.quote(encoded)} | base64 -d | python3 - {shlex.quote(data)}"
-    timeouts={'install':240,'uninstall':120,'cleanup_partial':120,'apply':100}
+    timeouts={'install':420,'uninstall':480,'cleanup_partial':480,'apply':100}
     try:
         raw=json.loads(remote.run(command, timeout=timeouts.get(action,45)))
     except (ValueError,b.BridgeError): raise b.BridgeError('SSH или проверка WARP Native не прошли. Изменения не подтверждены.') from None
@@ -317,6 +317,8 @@ def apply(panel, spec, snap, rem):
             require(res.get('installed') is False and res.get('active') is False and res.get('guardLoaded') is False,
                     'Удаление WARP Native не подтвердило чистое состояние ноды.')
             extra={'nodeBackupPath':res.get('backupPath'),'accountKept':bool(res.get('accountKept'))}
+            if isinstance(res.get('packages'),dict):extra['packages']=res['packages']
+            if isinstance(res.get('wgSliceStopped'),bool):extra['wgSliceStopped']=res['wgSliceStopped']
         elif spec['operation'] in ('service','restart'):
             ssh_helper(rem,'apply',expected=snap['remote']['fingerprint'],target={k:spec[k] for k in BASE_KEYS},restart=spec['operation']=='restart')
         else:

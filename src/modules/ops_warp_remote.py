@@ -80,6 +80,10 @@ MAX = 64 * 1024
 HEADER = '# warp-native watchdog — checks WARP tunnel health\n'
 LINE = '*/{} * * * * root /opt/warp-native/warp-watchdog.sh\n'
 BACKUP_ID_RE = re.compile(r'^[a-f0-9]{32}\Z')
+PKG_STATE = Path('/var/lib/remnawave-warp-packages.json')
+PKG_NAME = re.compile(r'^[a-z0-9][a-z0-9+.-]*(?::[a-z0-9][a-z0-9.-]*)?\Z')
+WG_SLICE = r'system-wg\x2dquick.slice'
+CGROUP_ROOT = Path('/sys/fs/cgroup')
 
 
 class WarpError(ValueError):
@@ -649,6 +653,372 @@ def _cleanup_warp_runtime(preserve_account=False, remove_wgcf=True, remove_wg_di
             shutil.rmtree(opt_dir, ignore_errors=True)
 
 
+def _pkg_command(argv, timeout=30, env=None):
+    """Like run(), but does not truncate the package database listing."""
+    try:
+        p = subprocess.run(
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, timeout=timeout,
+            env=env if env is not None else {**os.environ, 'LC_ALL': 'C'}, check=False,
+        )
+        return p.returncode, p.stdout.decode('utf-8', 'replace').strip('\n')
+    except (OSError, subprocess.SubprocessError):
+        return 255, ''
+
+
+def _base_pkg(name):
+    return name.split(':', 1)[0]
+
+
+def _valid_pkg(name):
+    require(isinstance(name, str) and PKG_NAME.fullmatch(name) and name.split(':', 1)[0][-1:].isalnum(),
+            'Некорректное имя пакета в записи установки WARP.')
+    return name
+
+
+def _dependency_groups(value):
+    groups = []
+    for group in value.split(','):
+        alternatives = []
+        for alt in group.split('|'):
+            parts = alt.strip().split()
+            if parts:
+                alternatives.append(_base_pkg(parts[0]))
+        if alternatives:
+            groups.append(alternatives)
+    return groups
+
+
+def _dpkg():
+    rc, out = _pkg_command([
+        'dpkg-query', '-W',
+        '-f=${binary:Package}\t${db:Status-Status}\t${Pre-Depends},${Depends}\t${Provides}\n',
+    ])
+    require(rc == 0 and out, 'Не удалось прочитать базу установленных пакетов dpkg.')
+    result = {}
+    for line in out.splitlines():
+        fields = line.split('\t')
+        require(len(fields) == 4, 'Не удалось разобрать базу установленных пакетов dpkg.')
+        name, state, depends, provides = fields
+        result[name] = {
+            'state': state,
+            'present': state not in ('not-installed', 'config-files', ''),
+            'depends': _dependency_groups(depends),
+            'provides': [a for group in _dependency_groups(provides) for a in group],
+        }
+    return result
+
+
+def _pkg_blocks_ownership(info):
+    # Residual configuration from a previously removed package belongs to the
+    # user; purging it later would delete that earlier configuration.
+    return bool(info and (info['present'] or info['state'] == 'config-files'))
+
+
+def _resolve_pkg(name, db):
+    if name in db:
+        return name
+    _valid_pkg(name)
+    matches = [n for n in db if _base_pkg(n) == _base_pkg(name)]
+    if len(matches) == 1:
+        return matches[0]
+    return name
+
+
+def _apt_names(out, verbs):
+    names = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] in verbs:
+            names.append(_valid_pkg(parts[1]))
+    return names
+
+
+def _save_pkg_state(record):
+    data = json.dumps(record, sort_keys=True).encode('utf-8')
+    require(len(data) <= MAX, 'Слишком большая запись пакетов WARP.')
+    atomic_write(PKG_STATE, data, 0o600)
+
+
+def _load_pkg_state():
+    raw = read(PKG_STATE, 0o077)
+    if raw is None:
+        return None
+    try:
+        record = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise WarpError('Запись пакетов установки WARP повреждена.') from None
+    require(isinstance(record, dict) and record.get('version') == 1,
+            'Запись пакетов установки WARP повреждена.')
+    for key in ('requested', 'absentBefore', 'added'):
+        require(isinstance(record.get(key), list), 'Запись пакетов установки WARP повреждена.')
+        for name in record[key]:
+            _valid_pkg(name)
+    require(set(record['added']) <= set(record['absentBefore']),
+            'Запись пакетов установки WARP повреждена.')
+    return record
+
+
+def _provides(info_name, info, dep):
+    return _base_pkg(info_name) == dep or dep in info['provides']
+
+
+def _closure(roots, db, allowed):
+    """Packages in allowed that are reachable from roots through dependencies."""
+    found = set()
+    stack = [r for r in allowed if any(_base_pkg(r) == _base_pkg(root) for root in roots)]
+    while stack:
+        name = stack.pop()
+        if name in found:
+            continue
+        found.add(name)
+        info = db.get(name)
+        if not info:
+            continue
+        for group in info['depends']:
+            for dep in group:
+                for other in allowed:
+                    if other not in found and other in db and _provides(other, db[other], dep):
+                        stack.append(other)
+    return found
+
+
+def _record_installed_packages(record, before, planned, requested):
+    after = _dpkg()
+    new = {n for n, info in after.items() if info['present'] and not _pkg_blocks_ownership(before.get(n))}
+    owned = (set(planned) & new) | _closure(requested, after, new)
+    owned = {_valid_pkg(n) for n in owned}
+    record['absentBefore'] = sorted(set(record['absentBefore']) | owned)
+    record['added'] = sorted(owned)
+    _save_pkg_state(record)
+
+
+def _systemd_rows(pattern):
+    rc, out = run(['systemctl', 'list-units', '--all', '--plain', '--no-legend', '--no-pager', pattern])
+    require(rc == 0, 'Не удалось проверить службы systemd.')
+    rows = []
+    for line in out.splitlines():
+        parts = line.lstrip('●* ').split()
+        if len(parts) >= 3:
+            rows.append((parts[0], parts[2]))
+    return rows
+
+
+def _other_wg_usage():
+    """Return reasons why another WireGuard setup may still need wireguard-tools."""
+    reasons = []
+    directory = CONF.parent
+    if directory.is_dir():
+        if any(p.name != CONF.name and p.name.endswith('.conf') for p in directory.iterdir()):
+            reasons.append('другие конфигурации в /etc/wireguard')
+
+    interfaces = set()
+    rc, out = _pkg_command(['ip', '-j', '-d', 'link', 'show'])
+    require(rc == 0, 'Не удалось проверить сетевые интерфейсы.')
+    for link in json.loads(out):
+        if (link.get('linkinfo') or {}).get('info_kind') == 'wireguard':
+            interfaces.add(link.get('ifname'))
+    net = Path('/sys/class/net')
+    if net.is_dir():
+        for dev in net.iterdir():
+            try:
+                if 'DEVTYPE=wireguard' in (dev / 'uevent').read_text().splitlines():
+                    interfaces.add(dev.name)
+            except FileNotFoundError:
+                pass
+    if shutil.which('wg'):
+        rc, out = run(['wg', 'show', 'interfaces'])
+        if rc == 0:
+            interfaces.update(out.split())
+    interfaces.discard('warp')
+    interfaces.discard(None)
+    if interfaces:
+        reasons.append('другие интерфейсы WireGuard: ' + ', '.join(sorted(interfaces)))
+
+    others = set()
+    for unit, state in _systemd_rows('wg-quick@*.service'):
+        if unit not in (UNIT, 'wg-quick@.service') and state in ('active', 'activating', 'deactivating', 'reloading'):
+            others.add(unit)
+    for root in ('/etc/systemd/system', '/run/systemd/system'):
+        for link in Path(root).glob('*.wants/wg-quick@*.service'):
+            if link.name not in (UNIT, 'wg-quick@.service'):
+                others.add(link.name)
+        for link in Path(root).glob('*.requires/wg-quick@*.service'):
+            if link.name not in (UNIT, 'wg-quick@.service'):
+                others.add(link.name)
+    if others:
+        reasons.append('другие службы WireGuard: ' + ', '.join(sorted(others)))
+    return reasons
+
+
+def _stop_empty_wg_slice():
+    """Stop only an empty implicit wg-quick slice; never stop another tunnel."""
+    try:
+        rows = _systemd_rows(WG_SLICE)
+        state = next((st for unit, st in rows if unit == WG_SLICE), None)
+        if state is None:
+            return True
+        for unit, st in _systemd_rows('wg-quick@*.service'):
+            if st in ('active', 'activating', 'deactivating', 'reloading'):
+                return False
+        for unit, st in _systemd_rows(r'system-wg\x2dquick-*.slice'):
+            if st in ('active', 'activating', 'deactivating', 'reloading'):
+                return False
+
+        rc, out = run(['systemctl', 'show', WG_SLICE, '-p', 'ControlGroup'])
+        if rc != 0:
+            return False
+        paths = [
+            CGROUP_ROOT / 'system.slice' / WG_SLICE,
+            CGROUP_ROOT / 'systemd' / 'system.slice' / WG_SLICE,
+        ]
+        cg = out.split('=', 1)[1].strip() if '=' in out else ''
+        if cg:
+            paths.extend([CGROUP_ROOT / cg.lstrip('/'), CGROUP_ROOT / 'systemd' / cg.lstrip('/')])
+        for path in paths:
+            if not path.is_dir():
+                continue
+            if any(child.is_dir() for child in path.iterdir()):
+                return False
+            procs = path / 'cgroup.procs'
+            if procs.exists() and procs.read_text().strip():
+                return False
+
+        if state != 'inactive':
+            rc, _ = run(['systemctl', 'stop', WG_SLICE], timeout=30)
+            if rc != 0:
+                return False
+        if state == 'failed':
+            run(['systemctl', 'reset-failed', WG_SLICE], timeout=15)
+        return not any(unit == WG_SLICE and st != 'inactive' for unit, st in _systemd_rows(WG_SLICE))
+    except Exception:
+        return False
+
+
+def _protect_dependents(candidates, db):
+    """Keep candidates required by any installed package that will remain."""
+    candidates = set(candidates)
+    if not candidates:
+        return candidates
+    present = {n for n, info in db.items() if info['present']}
+    providers = {}
+    for n in present:
+        for dep in {_base_pkg(n), *db[n]['provides']}:
+            providers.setdefault(dep, set()).add(n)
+    while True:
+        remaining = present - candidates
+        blocked = set()
+        for name in remaining:
+            for group in db[name]['depends']:
+                available = set()
+                for dep in group:
+                    available.update(providers.get(dep, ()))
+                if available & candidates and not available & remaining:
+                    blocked.update(available & candidates)
+        if not blocked:
+            return candidates
+        candidates -= blocked
+
+
+def _remove_packages(allow_legacy=False):
+    result = {'legacy': False, 'purged': [], 'kept': [], 'failed': [], 'messages': []}
+    candidates = []
+    try:
+        record = _load_pkg_state()
+    except Exception:
+        result['failed'] = ['unknown']
+        result['messages'].append('Не удалось прочитать запись пакетов установки WARP; пакеты оставлены.')
+        return result
+
+    try:
+        if record is None:
+            if not allow_legacy:
+                return result
+            result['legacy'] = True
+            if not shutil.which('dpkg-query'):
+                result['kept'] = ['wireguard-tools'] if shutil.which('wg') else []
+                result['messages'].append('Старая установка WARP: dpkg недоступен, пакеты не удалялись.')
+                return result
+            candidates = ['wireguard-tools']
+        else:
+            candidates = list(record['added'])
+            if not candidates:
+                PKG_STATE.unlink(missing_ok=True)
+                return result
+
+        db = _dpkg()
+        candidates = sorted({_resolve_pkg(n, db) for n in candidates})
+        candidates = [n for n in candidates if n in db and (db[n]['present'] or (
+            record is not None and db[n]['state'] == 'config-files'))]
+
+        selected = set(candidates)
+        if selected:
+            # Preserve WireGuard tools whenever another tunnel now uses them.
+            wg_roots = [n for n in selected if _base_pkg(n) in ('wireguard-tools', 'wireguard')]
+            if wg_roots:
+                try:
+                    usage = _other_wg_usage()
+                except Exception:
+                    usage = ['не удалось проверить другие подключения WireGuard']
+                if usage:
+                    # Keep nftables-only dependencies removable only if safe;
+                    # protecting all shared dependencies is safer.
+                    wg_only = _closure(wg_roots, db, selected)
+                    selected -= wg_only
+                    result['messages'].append(
+                        ('Установка создана предыдущей версией без записи пакетов. ' if record is None else '')
+                        + 'wireguard-tools оставлен: ' + '; '.join(usage) + '.'
+                    )
+
+        protected = _protect_dependents(selected, db)
+        if protected != selected:
+            result['messages'].append('Часть пакетов оставлена: они нужны другим установленным пакетам.')
+        selected = protected
+
+        if selected:
+            env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive', 'LC_ALL': 'C'}
+            ordered = sorted(selected)
+            rc, sim = _pkg_command(['apt-get', '-s', 'purge', '-y', *ordered], timeout=120, env=env)
+            removals = {_resolve_pkg(n, db) for n in _apt_names(sim, ('Remv', 'Purg'))}
+            changes = _apt_names(sim, ('Inst',))
+            if rc != 0 or changes or not removals <= selected:
+                result['failed'] = ordered
+                result['messages'].append(
+                    'Пакеты не удалены: проверка apt не подтвердила удаление только пакетов, добавленных WARP.'
+                )
+                selected = set()
+            else:
+                purge_rc, _ = _pkg_command(['apt-get', 'purge', '-y', *ordered], timeout=180, env=env)
+                after = _dpkg()
+                gone = {n for n in selected if n not in after or after[n]['state'] == 'not-installed'}
+                result['purged'] = sorted(gone)
+                remaining = sorted(selected - gone)
+                if remaining or purge_rc != 0:
+                    result['failed'] = remaining or ordered
+                    if not remaining:
+                        result['messages'].append('apt-get purge завершился с ошибкой, хотя пакеты уже отсутствуют.')
+                    else:
+                        result['messages'].append('Не удалось полностью удалить пакеты: ' + ', '.join(remaining) + '.')
+                selected = set(remaining)
+
+        result['kept'] = sorted(set(candidates) - set(result['purged']) - set(result['failed']))
+        if result['purged']:
+            result['messages'].insert(0, 'Удалены пакеты: ' + ', '.join(result['purged']) + '.')
+        if record is not None:
+            if result['failed']:
+                # Keep only unresolved packages for diagnostics; recovery may retry.
+                record['added'] = sorted(n for n in result['failed'] if n in record['absentBefore'])
+                _save_pkg_state(record)
+            else:
+                PKG_STATE.unlink(missing_ok=True)
+        return result
+    except Exception:
+        known_failed = set(result['failed'])
+        result['failed'] = sorted((known_failed | (set(candidates) - set(result['purged']) - set(result['kept']))) or ({'unknown'} if not result['purged'] else set()))
+        result['messages'].append('Не удалось завершить удаление пакетов WARP Native.')
+        return result
+
+
 def install(expected, target):
     """Install pinned distillium/warp-native v3.0 + wgcf v2.3.1 deterministically."""
     require(
@@ -685,17 +1055,44 @@ def install(expected, target):
         wgcf_bytes = wgcf_tmp_path.read_bytes()
 
     # Phase 2: mutate system state with full rollback on any failure.
+    pkg_tracking = False
     try:
+        # Never inherit package ownership from an earlier installation.
+        PKG_STATE.unlink(missing_ok=True)
         missing_pkgs = []
         if not pre['wgInstalled']:
             missing_pkgs.append('wireguard-tools')
         if not pre['nftInstalled']:
             missing_pkgs.append('nftables')
+        record = {'version': 1, 'requested': missing_pkgs, 'absentBefore': [], 'added': []}
+        _save_pkg_state(record)
+        pkg_tracking = True
         if missing_pkgs:
             env = {**os.environ, 'DEBIAN_FRONTEND': 'noninteractive'}
             require(run(['apt-get', 'update', '-qq'], timeout=120, env=env)[0] == 0, 'Не удалось обновить индекс пакетов apt.')
+            before = _dpkg()
+            rc, sim = _pkg_command(
+                ['apt-get', '-s', 'install', '-y', '--no-install-recommends', *missing_pkgs],
+                timeout=120, env={**env, 'LC_ALL': 'C'},
+            )
+            require(rc == 0, f'Не удалось определить зависимости пакетов: {", ".join(missing_pkgs)}.')
+            planned = []
+            for name in _apt_names(sim, ('Inst',)):
+                name = _resolve_pkg(name, before)
+                if name not in planned and not _pkg_blocks_ownership(before.get(name)):
+                    planned.append(name)
+            record['absentBefore'] = sorted(set(planned) | {
+                n for n in missing_pkgs if not _pkg_blocks_ownership(before.get(n))
+            })
+            # Provisional record survives an interrupted apt installation.
+            record['added'] = list(planned)
+            _save_pkg_state(record)
+            try:
+                installed_rc = run(['apt-get', 'install', '-y', '--no-install-recommends', *missing_pkgs], timeout=180, env=env)[0]
+            finally:
+                _record_installed_packages(record, before, planned, missing_pkgs)
             require(
-                run(['apt-get', 'install', '-y', '--no-install-recommends', *missing_pkgs], timeout=180, env=env)[0] == 0,
+                installed_rc == 0,
                 f'Не удалось установить пакеты: {", ".join(missing_pkgs)}.',
             )
         if not Path('/sys/module/wireguard').is_dir():
@@ -777,6 +1174,9 @@ def install(expected, target):
         return {**final, 'probe': probe_res, 'pinned': pre['pinned']}
     except Exception:
         _cleanup_warp_runtime(preserve_account=had_account, remove_wgcf=not had_wgcf, remove_wg_dir=not had_wg_dir)
+        if pkg_tracking:
+            _remove_packages(allow_legacy=False)
+        _stop_empty_wg_slice()
         raise
 
 
@@ -813,6 +1213,8 @@ def uninstall(expected, keep_account=False, backup_id=''):
 
     other_wg = any(p.name != 'warp.conf' for p in CONF.parent.iterdir()) if CONF.parent.is_dir() else False
     _cleanup_warp_runtime(preserve_account=keep_account, remove_wgcf=True, remove_wg_dir=not other_wg)
+    packages = _remove_packages(allow_legacy=True)
+    slice_stopped = _stop_empty_wg_slice()
 
     final = status()
     require(
@@ -827,6 +1229,8 @@ def uninstall(expected, keep_account=False, backup_id=''):
         **final,
         'backupPath': str(backup_dir),
         'accountKept': bool(keep_account and final['hasAccount']),
+        'packages': packages,
+        'wgSliceStopped': slice_stopped,
     }
 
 
@@ -835,6 +1239,9 @@ def cleanup_partial(preserve_account=False):
     require(type(preserve_account) is bool)
     other_wg = any(p.name != 'warp.conf' for p in CONF.parent.iterdir()) if CONF.parent.is_dir() else False
     _cleanup_warp_runtime(preserve_account=preserve_account, remove_wgcf=True, remove_wg_dir=not other_wg)
+    packages = _remove_packages(allow_legacy=False)
+    _stop_empty_wg_slice()
+    require(not packages['failed'], 'Не удалось удалить пакеты, установленные вместе с WARP Native.')
     final = status()
     require(not final['installed'] and not final['active'] and not final['interface'] and not final['guardLoaded'])
     return final

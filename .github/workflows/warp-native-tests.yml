@@ -1,0 +1,27 @@
+name: WARP Native unit tests
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/modules/ops_warp.py'
+      - 'src/modules/ops_warp_remote.py'
+      - 'src/modules/edition.sh'
+      - 'tests/ops_warp*.py'
+      - '.github/workflows/warp-native-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Unit tests
+        run: |
+          set -euo pipefail
+          python3 -B tests/ops_warp_test.py
+          python3 -B tests/ops_warp_packages_test.py
