@@ -28,6 +28,7 @@ import ops_ssh_enrollment
 import ops_node_install
 import ops_warp
 import ops_cdn4g
+import ops_inbound_template
 import ops_subscription_rules
 import ops_subscription_page
 import ops_telegram_backup
@@ -47,7 +48,7 @@ TASKS = {
     "certificate_monitor": (3600, "certificates.status"),
     "update_monitor": (21600, "updates.check"),
 }
-MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_netbird_setup, ops_bridge, ops_ssh_enrollment, ops_node_install, ops_warp, ops_cdn4g, ops_subscription_rules, ops_subscription_page, ops_telegram_backup, ops_backup_restore, ops_restore_entry)
+MODULES = (ops_components, ops_backup_checker, ops_netbird, ops_netbird_setup, ops_bridge, ops_ssh_enrollment, ops_node_install, ops_warp, ops_cdn4g, ops_inbound_template, ops_subscription_rules, ops_subscription_page, ops_telegram_backup, ops_backup_restore, ops_restore_entry)
 DELEGATES = {action: module.dispatch for module in MODULES for action in module.SUPPORTED if action != "components.autoheal"}
 DELEGATES.update({action: ops_reverse_cascade.dispatch_registered for action in ops_reverse_cascade.SUPPORTED})
 DELEGATES.update({action: ops_direct_cascade.dispatch_registered for action in ops_direct_cascade.SUPPORTED})
@@ -55,7 +56,7 @@ DELEGATES.update({action: ops_management_tunnel.dispatch_registered for action i
 DELEGATES.update({action: ops_certificates.dispatch_registered for action in ops_certificates.SUPPORTED})
 CONTROL = {"capabilities", "automation.status", "automation.update", "job.status"}
 SUPPORTED = set(DELEGATES) | CONTROL
-MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "bridge.remove.apply", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_netbird_setup.MUTATING | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | ops_management_tunnel.MUTATING | ops_cdn4g.MUTATING | {"tunnels.cascade.apply", "tunnels.cascade.recover", "tunnels.cascade.remove.apply", "tunnels.cascade.jump.apply", "tunnels.direct.apply", "tunnels.direct.recover", "tunnels.direct.remove.apply", "certificates.apply", "certificates.recover"}
+MUTATE = {"components.restart", "backup.create", "backup.prune", "checker.check", "netbird.join", "netbird.migrate", "certificates.renew", "updates.apply", "automation.update", "bridge.apply", "bridge.recover", "bridge.remove.apply", "ssh.enrollment.apply", "nodeinstall.apply", "nodeinstall.recover", "warp.apply", "warp.recover", "subscriptionrules.apply", "subscriptionrules.recover", "subscriptionpage.apply", "subscriptionpage.recover"} | ops_netbird_setup.MUTATING | ops_telegram_backup.MUTATING | ops_restore_entry.SUPPORTED | ops_management_tunnel.MUTATING | ops_cdn4g.MUTATING | ops_inbound_template.MUTATING | {"tunnels.cascade.apply", "tunnels.cascade.recover", "tunnels.cascade.remove.apply", "tunnels.cascade.jump.apply", "tunnels.direct.apply", "tunnels.direct.recover", "tunnels.direct.remove.apply", "certificates.apply", "certificates.recover"}
 ASYNC = set(DELEGATES)
 TASK_RESULT_KEYS = {"status", "installed", "healthy", "checkedAt", "total", "available", "unavailable", "unknown", "updateAvailable", "installedVersion", "remoteVersion", "internetReachability", "pgRestoreList"}
 def iso(ts=None):
