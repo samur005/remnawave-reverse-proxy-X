@@ -24,7 +24,7 @@ RWX_NODE_ID="sha256:19ac15a3e184af7f9d136f7e7c42a4494d2181d5affec83a2491cde06dde
 RWX_NODE_CONFIG="sha256:a8bab8e5d5977da26c0c79b85092a1db2520e9d75a15aa4c86b9f763911adb98"
 RWX_NODE_SHA="341fbcdb66e164fa23920a18f6c451ddefc10b41e702e9c01dabfb2a942e186a"
 RWX_NODE_ARCHIVE="https://github.com/samur005/node-X/releases/download/3.4.6-x.9-v62-rc1/image-3.4.6-x.9-v62-rc1-linux-amd64.tar.gz"
-RWX_MAINTENANCE_COMMIT="e9d161b4d7baf9a3768334bdfe54c0fc68cf29af"
+RWX_MAINTENANCE_COMMIT="a10bb23f02ea1a6213edfc45d05dfeede7b9df08"
 
 # Pinned WARP Native release artifacts (used by panel-driven ops_warp_remote.py)
 RWX_WARP_UPSTREAM_VERSION="3.0"
@@ -75,7 +75,7 @@ ef3950ce2089a0e37a820076c3304b9d655bb2c1620d93ba2a1d4c6b28d1577e  ops_netbird.py
 7639e10ca2ebba313f6e111fe6da633f8ebebc5f4060bbd0bca49869fac5ac25  ops_warp.py
 feddd19d77177ee97fc66a2b06901a09abe8461d7158c2d04bd3545156050017  ops_warp_remote.py
 0bbacd96f75f0691316eef666b4125b47bdd260c08ed2338e185965fc7d3b7ce  ops_cdn4g.py
-34d2e0372abc9c4e64572c617d967ab19eaa8bfe700520e7663b8fbc9af7ff8d  ops_inbound_template.py
+b28d8452c01c987b61b3ba496322847be84aeca7e2a18e728826e961295acac8  ops_inbound_template.py
 5c2d212066b611fb430b1a4641e593b03d2443d451e48e2244ab9d6992d86e6a  ops_subscription_rules.py
 aaddb98d034753cd59631680b9dcd8def5f6cc70b7c086a304f7f7320e8ec9ea  ops_subscription_presets.py
 d65713efe85e135ca8e0a314aa70e0e4bef162451e6ab6eb046d9bfdd44adf8f  ops_subscription_page.py
