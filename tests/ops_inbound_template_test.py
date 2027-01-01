@@ -32,6 +32,8 @@ class FakeRemote:
 
     def run(self, script: str, timeout: int = 30) -> str:
         self.calls.append(script)
+        if "RWX_INBOUND_READY" in script:
+            return "RWX_INBOUND_READY"
         return ""
 
 
@@ -641,6 +643,212 @@ class InboundTemplateTests(unittest.TestCase):
                 with mock.patch.object(panel, "request", return_value={"ok": True}):
                     with self.assertRaises(b.BridgeError):
                         m._set_node_assignment(panel, NODE_UUID, PROFILE_UUID, [a, c])
+
+
+
+class ProbeReadinessAndCleanupTests(unittest.TestCase):
+    def test_probe_entry_uses_ipv4_and_keeps_sni_and_host(self):
+        entry = {
+            "address": "fin.antibs.fun",
+            "port": 443,
+            "protocol": "vless",
+            "transport": "ws",
+            "security": "tls",
+            "securityOptions": {"serverName": "fin.antibs.fun"},
+            "transportOptions": {"path": "/ws"},
+        }
+        out = m._probe_entry_via_ipv4(entry, NODE_IP)
+        self.assertEqual(out["address"], NODE_IP)
+        self.assertEqual(out["securityOptions"]["serverName"], "fin.antibs.fun")
+        self.assertEqual(out["transportOptions"]["host"], "fin.antibs.fun")
+        self.assertEqual(entry["address"], "fin.antibs.fun")
+
+        bare = {
+            "address": "fin.antibs.fun",
+            "port": 443,
+            "protocol": "vless",
+            "transport": "tcp",
+            "security": "tls",
+            "securityOptions": {},
+            "protocolOptions": {"id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "encryption": "none"},
+        }
+        out2 = m._probe_entry_via_ipv4(bare, NODE_IP)
+        self.assertEqual(out2["securityOptions"]["serverName"], "fin.antibs.fun")
+        cfg = m.build_probe_config_from_resolved(out2)
+        self.assertEqual(cfg["outbounds"][0]["streamSettings"]["tlsSettings"]["serverName"], "fin.antibs.fun")
+
+    def test_readiness_waits_for_listener_and_is_bounded(self):
+        class ReadyRemote(FakeRemote):
+            def run(self, script: str, timeout: int = 30) -> str:
+                self.calls.append(script)
+                self.timeout = timeout
+                return "RWX_INBOUND_NOT_READY\n"
+
+        rem = ReadyRemote(NODE_IP)
+        with self.assertRaises(b.BridgeError) as ctx:
+            m._remote_wait_inbound_ready(rem, 20443, ("tcp", "udp"), timeout=7)
+        self.assertIn("не запустила инбаунд", str(ctx.exception))
+        self.assertIn("20443", rem.calls[0])
+        self.assertIn("+ 7", rem.calls[0])
+        self.assertLessEqual(rem.timeout, 30)
+
+        class OkRemote(FakeRemote):
+            def run(self, script: str, timeout: int = 30) -> str:
+                self.calls.append(script)
+                return "RWX_INBOUND_READY"
+
+        self.assertEqual(m._remote_wait_inbound_ready(OkRemote(NODE_IP), 20443, ("udp",), timeout=5), "ready")
+
+    def test_client_probe_persists_redacted_failure(self):
+        secret = "super-secret-password-value"
+
+        class ProbeRemote(FakeRemote):
+            def run(self, script: str, timeout: int = 30) -> str:
+                self.calls.append(script)
+                if "xray version" in script:
+                    return "Xray 26.11.9"
+                return (
+                    "RWX_PROBE_FAIL curl_rc=97\n"
+                    "--- curl ---\n"
+                    "curl: (97) connection to fin.antibs.fun failed password=" + secret + "\n"
+                    "--- client ---\n"
+                    "failed to dial\n"
+                )
+
+        entry = {
+            "address": NODE_IP,
+            "port": 20443,
+            "protocol": "shadowsocks",
+            "transport": "tcp",
+            "security": "none",
+            "protocolOptions": {"method": "2022-blake3-aes-128-gcm", "password": secret},
+        }
+        diag = {}
+        with self.assertRaises(b.BridgeError) as ctx:
+            m._remote_run_client_probe(ProbeRemote(NODE_IP), entry, diagnostics=diag)
+        msg = str(ctx.exception)
+        self.assertIn("curl_rc=97", msg)
+        self.assertIn("connection to fin.antibs.fun failed", msg)
+        self.assertNotIn(secret, msg)
+        self.assertNotIn(secret, diag.get("output", ""))
+        self.assertIn("curl_rc=97", diag.get("marker", ""))
+
+    def test_cleanup_deletes_numeric_id_and_reports_failure(self):
+        panel = FakePanel()
+        panel._users["rwx_inbtpl_deadbeef"] = {
+            "username": "rwx_inbtpl_deadbeef",
+            "id": 782,
+            "uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        }
+        deleted = []
+        orig = panel.request
+
+        def request(method, path, body=None, missing=False):
+            if method == "DELETE" and path.startswith("users/"):
+                deleted.append(path)
+                if path == "users/782":
+                    panel._users.pop("rwx_inbtpl_deadbeef", None)
+                    return {}
+                raise AssertionError(path)
+            return orig(method, path, body, missing)
+
+        panel.request = request
+        errors = m._cleanup_probe_artifacts(panel, "rwx_inbtpl_deadbeef", None)
+        self.assertEqual(errors, [])
+        self.assertEqual(deleted, ["users/782"])
+        self.assertEqual(panel._users, {})
+
+        panel._users["rwx_inbtpl_deadbeef"] = {"username": "rwx_inbtpl_deadbeef", "id": 782}
+
+        def bad_request(method, path, body=None, missing=False):
+            if method == "DELETE" and path.startswith("users/"):
+                raise b.BridgeError("delete failed")
+            return orig(method, path, body, missing)
+
+        panel.request = bad_request
+        errors = m._cleanup_probe_artifacts(panel, "rwx_inbtpl_deadbeef", None)
+        self.assertTrue(errors)
+        self.assertIn("delete failed", errors[0])
+
+    def test_apply_waits_for_inbound_before_probe_user_and_reports_cleanup(self):
+        panel = FakePanel()
+        order = []
+        orig = panel.request
+
+        def request(method, path, body=None, missing=False):
+            if method == "POST" and path == "users":
+                order.append("user")
+                created = orig(method, path, body, missing)
+                stored = panel._users[created["username"]]
+                stored["id"] = 901
+                created["id"] = 901
+                return created
+            if method == "DELETE" and path.startswith("users/"):
+                order.append("delete:" + path)
+                uid_del = path.split("/", 1)[1]
+                for uname, u in list(panel._users.items()):
+                    if str(u.get("id")) == uid_del or u.get("uuid") == uid_del:
+                        del panel._users[uname]
+                return {}
+            return orig(method, path, body, missing)
+
+        panel.request = request
+
+        class OrderRemote(FakeRemote):
+            def run(self, script: str, timeout: int = 30) -> str:
+                self.calls.append(script)
+                if "RWX_INBOUND_READY" in script:
+                    order.append("ready")
+                    return "RWX_INBOUND_READY"
+                return ""
+
+        def fake_preflight(rem, spec, loc):
+            return {
+                "egressIp": NODE_IP,
+                "ufwStatus": "active",
+                "ufwRulesNeeded": [],
+                "nginxFile": None,
+                "nginxServerName": "",
+                "nginxAction": "none",
+                "certValid": None,
+                "certNotAfter": "",
+                "realityReachable": None,
+                "generatedRealityPrivateKey": "",
+                "hasSingBox": False,
+            }
+
+        seen = {}
+
+        def fake_probe(rem, entry, expected_ip):
+            seen["address"] = entry.get("address")
+            return expected_ip
+
+        with tempfile.TemporaryDirectory() as td, \
+             mock.patch.object(b, "enrolled_targets", return_value=[{"ip": NODE_IP}]), \
+             mock.patch.object(b, "wait_probe", side_effect=lambda fn, msg, attempts=4: fn()):
+            planned = m.dispatch(
+                "inboundtemplate.plan",
+                _sample_payload("shadowsocks-2022", port=23456),
+                directory=td,
+                panel_factory=lambda: panel,
+                remote_factory=OrderRemote,
+                preflight_runner=fake_preflight,
+            )
+            applied = m.dispatch(
+                "inboundtemplate.apply",
+                {"planId": planned["planId"]},
+                directory=td,
+                panel_factory=lambda: panel,
+                remote_factory=OrderRemote,
+                preflight_runner=fake_preflight,
+                backup_create=lambda: {"status": "ok", "pgRestoreList": True, "backup": {"id": "bk-1"}},
+                probe_runner=fake_probe,
+            )
+        self.assertEqual(applied["status"], "completed")
+        self.assertEqual(seen["address"], NODE_IP)
+        self.assertLess(order.index("ready"), order.index("user"))
+        self.assertIn("delete:users/901", order)
+        self.assertEqual(panel._users, {})
 
 
 if __name__ == "__main__":
